@@ -43,6 +43,9 @@ fn walk(dir: &Path, since: f64, out: &mut Vec<PathBuf>, depth: u8) {
     }
 }
 
+/// Bump when parsing rules change, so older caches are rebuilt instead of trusted.
+const CACHE_VERSION: u64 = 2;
+
 /// Parsed log state: how far each file was read, and the best usage seen per message id.
 /// Repeated chunks of one message share an id; the largest count wins.
 #[derive(Debug, Default, PartialEq)]
@@ -61,7 +64,8 @@ impl Cache {
     pub fn load(path: &Path, root: &str) -> Cache {
         let mut c = Cache { root: root.to_string(), ..Cache::default() };
         let Some(v) = fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return c };
-        if v["root"].as_str() != Some(root) {
+        // A cache from another format version may hold readings parsed by older rules: start fresh.
+        if v["version"].as_u64() != Some(CACHE_VERSION) || v["root"].as_str() != Some(root) {
             return c;
         }
         c.scanned_at = v["scanned_at"].as_f64().unwrap_or(0.0);
@@ -86,7 +90,7 @@ impl Cache {
     pub fn save(&self, path: &Path) {
         let entries: serde_json::Map<String, Value> =
             self.entries.iter().map(|(k, e)| (k.clone(), serde_json::json!([e.ts, e.tokens]))).collect();
-        let v = serde_json::json!({"root": self.root, "scanned_at": self.scanned_at, "offsets": self.offsets, "fps": self.fps, "entries": entries});
+        let v = serde_json::json!({"version": CACHE_VERSION, "root": self.root, "scanned_at": self.scanned_at, "offsets": self.offsets, "fps": self.fps, "entries": entries});
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         if fs::write(&tmp, v.to_string()).is_ok() && fs::rename(&tmp, path).is_err() {
             let _ = fs::remove_file(&tmp);
