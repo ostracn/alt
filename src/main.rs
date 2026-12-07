@@ -72,18 +72,17 @@ fn data_dir() -> PathBuf {
         .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
         .or_else(|| home().map(|h| h.join(".cache")))
         .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("alt");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    base.join("alt")
 }
 
 fn default_cache(root: &std::path::Path) -> PathBuf {
     let dir = data_dir();
+    let _ = std::fs::create_dir_all(&dir);
     let h = root.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     dir.join(format!("alt-cache-{h:016x}.json"))
 }
 
-/// Which note fields are on. ALT_FIELDS is a comma list of ctx,cache,out,meter,5h,7d,limit,reset (default: all).
+/// Which note fields are on. ALT_FIELDS is a comma list of ctx,cache,meter,out,5h,7d,limit,reset (default: all).
 fn field_on(name: &str) -> bool {
     match std::env::var("ALT_FIELDS") {
         Ok(v) => v.split(',').any(|f| f.trim().eq_ignore_ascii_case(name)),

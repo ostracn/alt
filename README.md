@@ -27,7 +27,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 - Behaviour check: in 5 paired runs of a read-a-large-file task, with and without alt, the model used the same tools and cost the same within noise, so the note did not visibly change its choices on that task.
 - Usage counts input, output and cache-creation tokens. Cache reads are left out of the 5h and 7d totals (they are cheap) but are included in ctx.
 - Times are UTC.
-- Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,cache,out,meter,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
+- Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,cache,meter,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
 - Several Claude config dirs: set CLAUDE_CONFIG_DIR per session. Each dir gets its own cache file. Dirs that symlink their projects folder to one place share the same logs, so they show the same totals.
 - Speed: logs are read incrementally into a cache in your user cache directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
 
