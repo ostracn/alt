@@ -25,6 +25,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 - When a foreground subagent finishes, the note says `subagent spent 14k tok` (its own log, counted like the 5h figure; the size is shown instead if that log is missing) in place of the output size. A background subagent has no total at launch, so it shows the output size. The note is added after the subagent message, which is left unchanged.
 - `cache warm` or `cache cold`: the prompt cache lasts 5 minutes or 1 hour after a request, depending on the latest cache write recorded in the transcript. The field says whether the last request is still inside that time. It is read from the transcript, not from the API, and inside a subagent from that subagent's own log.
 - Behaviour check: in 5 paired runs of a read-a-large-file task, with and without alt, the model used the same tools and cost the same within noise, so the note did not visibly change its choices on that task.
+- Usage counts input, output and cache-creation tokens. Cache reads are left out of the 5h and 7d totals (they are cheap) but are included in ctx.
 - Times are UTC.
 - Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,cache,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
 - Several Claude config dirs: set CLAUDE_CONFIG_DIR per session. Each dir gets its own cache file. Dirs that symlink their projects folder to one place share the same logs, so they show the same totals.
