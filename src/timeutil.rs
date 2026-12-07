@@ -21,7 +21,19 @@ pub fn parse_iso(s: &str) -> Option<f64> {
     } else {
         0.0
     };
-    Some((days(y, m, d) * 86400 + h * 3600 + mi * 60 + se) as f64 + frac)
+    // A trailing +hh:mm or -hh:mm offset moves the instant to UTC.
+    let rest = &s[19..];
+    let rest = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let off = match rest.as_bytes().first() {
+        Some(b'+') | Some(b'-') => {
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            let oh = rest.get(1..3).and_then(|x| x.parse::<i64>().ok())?;
+            let om = rest.get(4..6).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+            sign * (oh * 3600 + om * 60)
+        }
+        _ => 0,
+    };
+    Some((days(y, m, d) * 86400 + h * 3600 + mi * 60 + se - off) as f64 + frac)
 }
 
 pub fn now() -> f64 {
@@ -44,6 +56,13 @@ mod tests {
         assert_eq!(parse_iso("2000-03-01T00:00:00Z"), Some(951868800.0));
         assert_eq!(parse_iso("2000-03-01T00:00:01.500Z"), Some(951868801.5));
         assert_eq!(parse_iso("garbage"), None);
+    }
+
+    #[test]
+    fn offsets_move_to_utc() {
+        let z = parse_iso("2026-01-01T12:00:00Z").unwrap();
+        assert_eq!(parse_iso("2026-01-01T14:00:00+02:00"), Some(z));
+        assert_eq!(parse_iso("2026-01-01T07:30:00.5-04:30"), Some(z + 0.5));
     }
 
     #[test]
