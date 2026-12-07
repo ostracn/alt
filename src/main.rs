@@ -178,7 +178,12 @@ fn hook(agent: Agent, prompt: bool) -> i32 {
 /// True when the command is alt itself ("<path>/alt[.exe] hook <agent> ..."), not a tool whose path merely contains "alt".
 fn is_alt_hook(c: &str, sub: &str) -> bool {
     let Some(i) = c.find(&format!(" {sub}")) else { return false };
-    let prog = c[..i].trim().trim_matches('"');
+    let before = c[..i].trim_end();
+    // The program is the last word, or the last quoted string when the path has spaces.
+    let prog = match before.chars().last() {
+        Some(q @ ('"' | '\'')) => before[..before.len() - 1].rsplit(q).next().unwrap_or(""),
+        _ => before.rsplit(char::is_whitespace).next().unwrap_or(""),
+    };
     let stem = prog.rsplit(['/', '\\']).next().unwrap_or("");
     let own = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()));
     stem.strip_suffix(".exe").unwrap_or(stem) == "alt" || own.is_some_and(|o| stem.strip_suffix(".exe").unwrap_or(stem) == o)
