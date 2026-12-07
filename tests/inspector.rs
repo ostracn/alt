@@ -1544,3 +1544,137 @@ mod pr12c {
         assert_eq!(pos("meter") < pos("out"), meter_first, "README lists {list:?} but the note reads {n:?}");
     }
 }
+
+
+/// Inspector tests for pr12d.
+mod pr12d {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output, Stdio};
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("alt-insp12d-{name}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("projects")).unwrap();
+        d
+    }
+
+    fn run(dir: &Path, cwd: &Path, args: &[&str], envs: &[(&str, &str)], stdin: &str) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_alt"));
+        c.args(args)
+            .current_dir(cwd)
+            .env_remove("ALT_BUDGET_5H")
+            .env_remove("ALT_BUDGET_7D")
+            .env_remove("ALT_FIELDS")
+            .env_remove("ALT_CONTEXT_WINDOW")
+            .env_remove("ALT_PRICE")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env("ALT_NO_LOG", "1")
+            .env("CLAUDE_CONFIG_DIR", dir)
+            .env("ALT_CACHE", dir.join("cache.json"))
+            .env("XDG_CACHE_HOME", dir)
+            .env("LOCALAPPDATA", dir)
+            .env("HOME", dir)
+            .env("USERPROFILE", dir);
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let mut ch = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        ch.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        ch.wait_with_output().unwrap()
+    }
+
+    fn assistant(id: &str, ts: &str, input: u64, out: u64) -> String {
+        format!(r#"{{"type":"assistant","timestamp":"{ts}","message":{{"id":"{id}","role":"assistant","content":[{{"type":"text","text":"x"}}],"usage":{{"input_tokens":{input},"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":{out}}}}}}}"#)
+    }
+
+    fn context(o: &Output) -> String {
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").to_string()
+    }
+
+    fn slash(p: &Path) -> String {
+        p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+    }
+
+    fn doc(name: &str) -> String {
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap()
+    }
+
+    #[test]
+    fn inspector_pr12d_readme_gain_example_notes_line_is_what_alt_prints() {
+        let d = scratch("gainnotes");
+        let proj = d.join("projects").join("p");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("with1.jsonl"), assistant("m1", "2026-01-01T00:00:00Z", 100, 1)).unwrap();
+        std::fs::create_dir_all(d.join("alt")).unwrap();
+        let line = "{\"ts\":1767225500.0,\"session\":\"with1\",\"mode\":\"tool\",\"chars\":170}\n";
+        std::fs::write(d.join("alt").join("alt-emissions.jsonl"), line.repeat(214)).unwrap();
+        let o = run(&d, &d, &["gain", "--days", "36500"], &[], "");
+        let out = String::from_utf8_lossy(&o.stdout);
+        let real = out.lines().find(|l| l.starts_with("notes sent: 214,")).unwrap_or_else(|| panic!("no notes line: {out:?}"));
+        let readme = doc("README.md");
+        let example = readme.lines().map(str::trim).find(|l| l.starts_with("notes sent:")).expect("README gain example notes line");
+        assert_eq!(example, real, "README's gain example shows a token total alt cannot print for 214 notes of 42 tok");
+    }
+
+    #[test]
+    fn inspector_pr12d_readme_says_alt_meter_prefers_the_shells_own_session() {
+        let d = scratch("ownsess");
+        let other = d.join("projects").join("other-project");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("sess-a.jsonl"), [assistant("m1", "2026-01-01T00:00:00Z", 100, 1), assistant("m2", "2026-01-01T00:00:05Z", 200, 2)].join("\n")).unwrap();
+        let cwd = d.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let o = run(&d, &cwd, &["meter"], &[("ALT_FIELDS", "meter"), ("CLAUDE_CODE_SESSION_ID", "sess-a")], "");
+        let out = String::from_utf8_lossy(&o.stdout);
+        let readme = doc("README.md");
+        let line = readme.lines().find(|l| l.contains("`alt meter`")).expect("README names alt meter").to_lowercase();
+        if out.contains("turn 2 | total in 300") {
+            assert!(
+                line.contains("claude_code_session_id") || line.contains("session id"),
+                "alt meter printed another project's session named by CLAUDE_CODE_SESSION_ID, but README says it reads the newest log of the current project: {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn inspector_pr12d_alt_md_defines_the_meter_turn_apart_from_the_prompt_turn() {
+        let d = scratch("turnword");
+        let t = d.join("t.jsonl");
+        let mut lines = vec![r#"{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"do it"}}"#.to_string()];
+        for i in 0..3 {
+            lines.push(format!(r#"{{"type":"assistant","timestamp":"2026-01-01T00:00:0{}Z","message":{{"id":"m{i}","role":"assistant","content":[{{"type":"tool_use","id":"t{i}","name":"Bash","input":{{}}}}],"usage":{{"input_tokens":100,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":10}}}}}}"#, i + 1));
+            lines.push(format!(r#"{{"type":"user","timestamp":"2026-01-01T00:00:0{}Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t{i}","content":"ok"}}]}}}}"#, i + 1));
+        }
+        lines.push(assistant("m9", "2026-01-01T00:00:09Z", 100, 10));
+        std::fs::write(&t, lines.join("\n")).unwrap();
+        let input = format!(r#"{{"transcript_path":"{}","prompt":"next"}}"#, slash(&t));
+        let n = context(&run(&d, &d, &["hook", "claude", "--prompt"], &[("ALT_FIELDS", "meter,out")], &input));
+        assert!(n.contains("last turn spent"), "{n:?}");
+        if n.contains("[alt] turn 4 |") {
+            let md = doc("ALT.md");
+            let meter: Vec<&str> = md.lines().filter(|l| l.contains("session meter")).collect();
+            assert!(
+                meter.iter().any(|l| l.to_lowercase().contains("response")),
+                "one user prompt shows as \"turn 4\" beside \"last turn spent\", where ALT.md uses turn for a user prompt; ALT.md never says the meter counts model responses: {meter:?} note: {n:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn inspector_pr12d_gemini_alt_md_does_not_send_the_model_to_claude_logs() {
+        let d = scratch("gemini");
+        let settings = d.join(".gemini").join("settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let o = run(&d, &d, &["init", "--agent", "gemini", &slash(&settings)], &[], "");
+        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+        let md = std::fs::read_to_string(d.join(".gemini").join("ALT.md")).unwrap();
+        if let Some(line) = md.lines().find(|l| l.contains("alt meter")) {
+            assert!(
+                line.contains("Claude"),
+                "alt init --agent gemini installs ALT.md telling the model to run `alt meter`, which only reads Claude Code logs: {line:?}"
+            );
+        }
+    }
+}
