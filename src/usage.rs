@@ -191,6 +191,48 @@ pub fn log_spend(path: &Path) -> Option<u64> {
     if best.is_empty() { None } else { Some(best.values().fold(0u64, |a, b| a.saturating_add(*b))) }
 }
 
+/// Tokens the last finished turn of a transcript cost: from the last real user prompt that was
+/// answered to the end, in the same metric as the 5h total. A prompt with no reply yet is the one
+/// being submitted, so it is skipped. None when no turn has finished.
+pub fn last_turn_spend(path: &Path) -> Option<u64> {
+    let text = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
+    let mut prompts: Vec<usize> = Vec::new();
+    let mut spend: Vec<(usize, String, u64)> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        match v.get("type").and_then(Value::as_str) {
+            Some("user") if !v.get("isMeta").and_then(Value::as_bool).unwrap_or(false) => {
+                let tool_result = v.pointer("/message/content").and_then(Value::as_array).is_some_and(|a| a.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")));
+                if !tool_result {
+                    prompts.push(i);
+                }
+            }
+            Some("assistant") => {
+                let Some(u) = v.pointer("/message/usage") else { continue };
+                let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+                let t = g("input_tokens").saturating_add(g("output_tokens")).saturating_add(g("cache_creation_input_tokens"));
+                let id = v.pointer("/message/id").and_then(Value::as_str).map_or_else(|| format!("line{i}"), String::from);
+                spend.push((i, id, t));
+            }
+            _ => {}
+        }
+    }
+    let last_answered = prompts.iter().rposition(|p| spend.iter().any(|(i, _, _)| i > p))?;
+    let start = prompts[last_answered];
+    let end = prompts.get(last_answered + 1).copied().unwrap_or(usize::MAX);
+    let mut best: HashMap<&str, u64> = HashMap::new();
+    for (i, id, t) in &spend {
+        if *i > start && *i < end {
+            let e = best.entry(id).or_insert(0);
+            *e = (*e).max(*t);
+        }
+    }
+    Some(best.values().fold(0u64, |a, b| a.saturating_add(*b)))
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Summary {
     pub used5: u64,

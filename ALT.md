@@ -10,4 +10,5 @@ After each tool call a line like the one below is added to your context:
 - After a foreground subagent finishes, 'subagent spent N tok' replaces the output size: it is the subagent's own total tokens, counted like the 5h figure. Its report is unchanged above the note.
 - A tool output stays in context and is re-read on every later turn, so its real cost is its size times the turns left.
 - When an output is large (roughly over 5k tokens), re-run with a range, filter or narrower query instead of reading it whole.
+- In prompt mode the line arrives once per user prompt, as hook context beside the user's message, and `last turn spent N tok` replaces the output size: it is what the previous turn cost.
 - Do not repeat the line back to the user unless asked.

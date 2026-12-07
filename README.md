@@ -31,6 +31,12 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 - Several Claude config dirs: set CLAUDE_CONFIG_DIR per session. Each dir gets its own cache file. Dirs that symlink their projects folder to one place share the same logs, so they show the same totals.
 - Speed: logs are read incrementally into a cache in your user cache directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
 
+## Prompt mode
+
+By default the note follows every tool call. `alt init --mode prompt` moves it to every user prompt instead (Claude's `UserPromptSubmit` hook; the other mode's hook is removed, `--mode tool` switches back). The note has the same fields, except that the output size is replaced by `last turn spent N tok`: what the previous answered turn cost, counted like the 5h figure. Nothing is added until a turn has finished.
+
+The model receives it as a separate "UserPromptSubmit hook additional context" block beside your message, not inside it and not inside any tool result. Claude Code passes hook context to the model only, but whether your own terminal also shows it depends on the version and on verbose or transcript mode.
+
 ## Agents
 
 | Agent | Status |
