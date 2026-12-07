@@ -17,7 +17,7 @@ fn env_u64(k: &str) -> Option<u64> {
 
 /// Context size from the last non-empty usage entry. Reads a growing tail of the transcript,
 /// so a large tool result after the last usage entry does not hide it.
-fn context_tokens(path: &str) -> Option<u64> {
+fn context_tokens(path: &str) -> Option<(u64, Option<f64>)> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     for tail in [512u64 << 10, 4 << 20, 32 << 20, u64::MAX] {
@@ -29,7 +29,8 @@ fn context_tokens(path: &str) -> Option<u64> {
             let u = v.get("message")?.get("usage")?;
             let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
             let t = g("input_tokens").saturating_add(g("cache_read_input_tokens")).saturating_add(g("cache_creation_input_tokens"));
-            (t > 0).then_some(t)
+            let ts = v.get("timestamp").and_then(Value::as_str).and_then(timeutil::parse_iso);
+            (t > 0).then_some((t, ts))
         });
         if found.is_some() || tail >= len {
             return found;
@@ -52,7 +53,7 @@ fn default_cache(root: &std::path::Path) -> PathBuf {
     dir.join(format!("alt-cache-{h:016x}.json"))
 }
 
-/// Which note fields are on. ALT_FIELDS is a comma list of ctx,out,5h,7d,limit,reset (default: all).
+/// Which note fields are on. ALT_FIELDS is a comma list of ctx,cache,out,5h,7d,limit,reset (default: all).
 fn field_on(name: &str) -> bool {
     match std::env::var("ALT_FIELDS") {
         Ok(v) => v.split(',').any(|f| f.trim().eq_ignore_ascii_case(name)),
@@ -68,9 +69,15 @@ fn claude_logs() -> Option<PathBuf> {
 fn build_note(agent: Agent, v: &Value) -> String {
     let input = agent.parse(v);
     let mut parts: Vec<String> = Vec::new();
-    if field_on("ctx") && agent == Agent::Claude {
-        let ctx = input.transcript.as_deref().and_then(context_tokens).map_or("?".to_string(), |c| c.to_string());
-        parts.push(format!("ctx {ctx} tok"));
+    if agent == Agent::Claude && (field_on("ctx") || field_on("cache")) {
+        let c = input.transcript.as_deref().and_then(context_tokens);
+        if field_on("ctx") {
+            parts.push(format!("ctx {} tok", c.map_or("?".to_string(), |c| c.0.to_string())));
+        }
+        // The prompt cache lives about 5 minutes after the last request that used it.
+        if let (true, Some((_, Some(ts)))) = (field_on("cache"), c) {
+            parts.push(if timeutil::now() - ts <= 300.0 { "cache warm" } else { "cache cold" }.to_string());
+        }
     }
     if field_on("out") {
         // The subagent's own log is <session>/subagents/agent-<id>.jsonl beside the main transcript.
@@ -266,7 +273,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(context_tokens(p.to_str().unwrap()), Some(35));
+        assert_eq!(context_tokens(p.to_str().unwrap()).map(|c| c.0), Some(35));
         assert_eq!(context_tokens("/no/such/file"), None);
     }
 
