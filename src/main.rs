@@ -223,6 +223,10 @@ fn is_alt_hook(c: &str, sub: &str) -> bool {
 }
 
 fn init(agent: Agent, path: &str, prompt: bool) -> i32 {
+    init_with(agent, path, prompt, false)
+}
+
+fn init_with(agent: Agent, path: &str, prompt: bool, dry: bool) -> i32 {
     let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "alt".into());
     let Some(event) = (if prompt { agent.prompt_event() } else { Some(agent.event()) }) else {
         eprintln!("{} has no prompt hook yet", agent.name());
@@ -295,6 +299,10 @@ fn init(agent: Agent, path: &str, prompt: bool) -> i32 {
         arr.push(json!({"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}));
         changed = true;
     }
+    if dry {
+        println!("would {} {path}", if changed { "register in" } else { "leave as is:" });
+        return 0;
+    }
     if let Some(dir) = std::path::Path::new(path).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -309,6 +317,103 @@ fn init(agent: Agent, path: &str, prompt: bool) -> i32 {
             1
         }
     }
+}
+
+/// Claude config dirs to install into: the one in use (CLAUDE_CONFIG_DIR, else ~/.claude) and,
+/// with `all`, every ~/.claude* folder that holds settings, credentials or session logs.
+fn claude_dirs(all: bool) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = Vec::new();
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) => v.push(PathBuf::from(d)),
+        None => v.extend(home().map(|h| h.join(".claude"))),
+    }
+    if all {
+        let found = home().and_then(|h| std::fs::read_dir(h).ok()).into_iter().flatten().flatten();
+        let mut extra: Vec<PathBuf> = found
+            .map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".claude")))
+            .filter(|p| ["settings.json", ".credentials.json", "projects"].iter().any(|f| p.join(f).exists()))
+            .collect();
+        extra.sort();
+        for p in extra {
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+/// Undo init: drop alt's hooks from both events, the @ALT.md import and ALT.md. Other settings stay.
+fn uninstall(agent: Agent, path: &str, dry: bool) -> i32 {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("nothing to remove in {path}");
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("cannot read {path}, leaving it unchanged: {e}");
+            return 1;
+        }
+    };
+    let Ok(mut root) = serde_json::from_str::<Value>(&text) else {
+        eprintln!("{path} is not valid JSON, leaving it unchanged");
+        return 1;
+    };
+    let sub = format!("hook {}", agent.name());
+    let mut changed = false;
+    if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+        for ev in hooks.keys().cloned().collect::<Vec<_>>() {
+            let Some(arr) = hooks.get_mut(&ev).and_then(Value::as_array_mut) else { continue };
+            let mut keep = Vec::new();
+            for mut e in std::mem::take(arr) {
+                if let Some(hs) = e.get_mut("hooks").and_then(Value::as_array_mut) {
+                    let n = hs.len();
+                    hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| is_alt_hook(c, &sub)));
+                    if hs.len() != n {
+                        changed = true;
+                        if hs.is_empty() {
+                            continue;
+                        }
+                    }
+                }
+                keep.push(e);
+            }
+            *arr = keep;
+            if arr.is_empty() {
+                hooks.remove(&ev);
+            }
+        }
+        if hooks.is_empty() {
+            root.as_object_mut().map(|o| o.remove("hooks"));
+        }
+    }
+    let dir = std::path::Path::new(path).parent();
+    let mem = dir.zip(agent.memory_file()).map(|(d, m)| d.join(m));
+    let mem_text = mem.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    let import = mem_text.as_deref().is_some_and(|t| t.lines().any(|l| l.trim() == "@ALT.md"));
+    if dry {
+        println!("would remove alt from {path}{}", if changed || import { "" } else { " (nothing found)" });
+        return 0;
+    }
+    if changed {
+        if let Err(e) = std::fs::write(path, serde_json::to_string_pretty(&root).unwrap_or_default()) {
+            eprintln!("write failed: {e}");
+            return 1;
+        }
+    }
+    if let (Some(p), Some(t), true) = (mem, mem_text, import) {
+        let kept: Vec<&str> = t.lines().filter(|l| l.trim() != "@ALT.md").collect();
+        let nl = if t.contains("\r\n") { "\r\n" } else { "\n" };
+        let out = if kept.is_empty() { String::new() } else { kept.join(nl) + nl };
+        let _ = std::fs::write(p, out);
+    }
+    if let Some(d) = dir {
+        let _ = std::fs::remove_file(d.join("ALT.md"));
+    }
+    println!("{} {path}", if changed { "removed alt from" } else { "no alt hook in" });
+    0
 }
 
 const ALT_MD: &str = include_str!("../ALT.md");
@@ -375,7 +480,7 @@ fn build_meter(file: &std::path::Path) -> Option<String> {
     if note.is_empty() { None } else { Some(note) }
 }
 
-const USAGE: &str = "usage: alt hook <agent> [--prompt] | alt gain [--days N] | alt meter [log.jsonl] | alt init [--agent <agent>] [--mode tool|prompt] [settings.json]   (agents: claude, gemini)";
+const USAGE: &str = "usage: alt hook <agent> [--prompt] | alt gain [--days N] | alt meter [log.jsonl] | alt init [-g] [--all] [--dry-run] [--agent <agent>] [--mode tool|prompt] [settings.json] | alt uninstall [--all] [--dry-run] [settings.json]   (agents: claude, gemini)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -418,6 +523,24 @@ fn main() {
                 1
             }
         },
+        ["uninstall", rest0 @ ..] | ["init", rest0 @ ..] if rest0.iter().any(|f| ["-g", "--all", "--dry-run"].contains(f)) || a[0] == "uninstall" => {
+            let undo = a[0] == "uninstall";
+            let (all, dry) = (rest0.contains(&"--all"), rest0.contains(&"--dry-run"));
+            let plain: Vec<&str> = rest0.iter().copied().filter(|f| !["-g", "--all", "--dry-run"].contains(f)).collect();
+            let prompt = plain.windows(2).any(|w| w == ["--mode", "prompt"]);
+            let explicit = plain.iter().copied().find(|f| f.ends_with(".json"));
+            let ag = Agent::Claude;
+            let paths: Vec<String> = match explicit {
+                Some(p) => vec![p.to_string()],
+                None => claude_dirs(all).iter().map(|d| d.join("settings.json").display().to_string()).collect(),
+            };
+            let mut code = 0;
+            for p in &paths {
+                let c = if undo { uninstall(ag, p, dry) } else { init_with(ag, p, prompt, dry) };
+                code = code.max(c);
+            }
+            code
+        }
         ["init", rest0 @ ..] => {
             let prompt = rest0.windows(2).any(|w| w == ["--mode", "prompt"]);
             let bad_mode = rest0.contains(&"--mode") && !prompt && !rest0.windows(2).any(|w| w == ["--mode", "tool"]);
