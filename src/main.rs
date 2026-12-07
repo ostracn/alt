@@ -73,7 +73,12 @@ fn build_note(agent: Agent, v: &Value) -> String {
         parts.push(format!("ctx {ctx} tok"));
     }
     if field_on("out") {
-        match input.subagent_tokens {
+        // The subagent's own log is <session>/subagents/agent-<id>.jsonl beside the main transcript.
+        let spend = input.subagent_id.as_deref().zip(input.transcript.as_deref()).and_then(|(id, t)| {
+            let t = std::path::Path::new(t);
+            usage::log_spend(&t.with_extension("").join("subagents").join(format!("agent-{id}.jsonl")))
+        });
+        match spend {
             Some(t) => parts.push(format!("subagent spent {} tok", usage::fmt_tok(t))),
             None => parts.push(format!("this output ~{} tok", input.output_chars.div_ceil(4))),
         }

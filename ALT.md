@@ -6,6 +6,7 @@ After each tool call a line like the one below is added to your context:
 
 - ctx is the exact context size. Figures marked with ~ are estimates (about 4 characters per token).
 - 5h and 7d are tokens used in those windows. A percentage and the limit forecast appear only when a budget is set (ALT_BUDGET_5H, ALT_BUDGET_7D, in tokens).
+- After a foreground subagent finishes, 'subagent spent N tok' replaces the output size: it is the subagent's own total tokens, counted like the 5h figure. Its report is unchanged above the note.
 - A tool output stays in context and is re-read on every later turn, so its real cost is its size times the turns left.
 - When an output is large (roughly over 5k tokens), re-run with a range, filter or narrower query instead of reading it whole.
 - Do not repeat the line back to the user unless asked.

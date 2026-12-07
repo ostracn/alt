@@ -171,6 +171,26 @@ impl Cache {
     }
 }
 
+/// Tokens one subagent log adds to the usage windows: the same metric as the 5h total
+/// (input + output + cache creation, largest count per message id).
+pub fn log_spend(path: &Path) -> Option<u64> {
+    let text = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
+    let mut best: HashMap<String, u64> = HashMap::new();
+    for (i, line) in text.lines().enumerate() {
+        if !line.contains("\"usage\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(u) = v.pointer("/message/usage") else { continue };
+        let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let t = g("input_tokens").saturating_add(g("output_tokens")).saturating_add(g("cache_creation_input_tokens"));
+        let id = v.pointer("/message/id").and_then(Value::as_str).map_or_else(|| format!("line{i}"), String::from);
+        let e = best.entry(id).or_insert(0);
+        *e = (*e).max(t);
+    }
+    if best.is_empty() { None } else { Some(best.values().fold(0u64, |a, b| a.saturating_add(*b))) }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Summary {
     pub used5: u64,
