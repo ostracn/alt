@@ -15,19 +15,39 @@ fn env_u64(k: &str) -> Option<u64> {
     std::env::var(k).ok().and_then(|v| v.trim().parse().ok())
 }
 
-/// Context size from the last usage entry near the end of the transcript.
+/// Context size from the last non-empty usage entry. Reads a growing tail of the transcript,
+/// so a large tool result after the last usage entry does not hide it.
 fn context_tokens(path: &str) -> Option<u64> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(512 * 1024))).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    String::from_utf8_lossy(&buf).lines().rev().find_map(|l| {
-        let v: Value = serde_json::from_str(l).ok()?;
-        let u = v.get("message")?.get("usage")?;
-        let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-        Some(g("input_tokens").saturating_add(g("cache_read_input_tokens")).saturating_add(g("cache_creation_input_tokens")))
-    })
+    for tail in [512u64 << 10, 4 << 20, 32 << 20, u64::MAX] {
+        f.seek(SeekFrom::Start(len.saturating_sub(tail))).ok()?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).ok()?;
+        let found = String::from_utf8_lossy(&buf).lines().rev().find_map(|l| {
+            let v: Value = serde_json::from_str(l).ok()?;
+            let u = v.get("message")?.get("usage")?;
+            let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let t = g("input_tokens").saturating_add(g("cache_read_input_tokens")).saturating_add(g("cache_creation_input_tokens"));
+            (t > 0).then_some(t)
+        });
+        if found.is_some() || tail >= len {
+            return found;
+        }
+    }
+    None
+}
+
+/// Cache location: the user's own cache directory, never the shared temp dir.
+fn default_cache() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .or_else(|| home().map(|h| h.join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("alt");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("alt-cache.json")
 }
 
 fn claude_logs() -> Option<PathBuf> {
@@ -42,7 +62,7 @@ fn build_note(agent: Agent, v: &Value) -> String {
     let (b5, b7) = (env_u64("ALT_BUDGET_5H"), env_u64("ALT_BUDGET_7D"));
     if let Some(root) = claude_logs() {
         let now = timeutil::now();
-        let cache_path = std::env::var_os("ALT_CACHE").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("alt-cache.json"));
+        let cache_path = std::env::var_os("ALT_CACHE").map(PathBuf::from).unwrap_or_else(default_cache);
         let mut cache = usage::Cache::load(&cache_path);
         // Walking thousands of log files costs hundreds of ms, so rescan at most every ALT_SCAN_SECS.
         let every = env_u64("ALT_SCAN_SECS").unwrap_or(30) as f64;
@@ -145,6 +165,7 @@ fn main() {
             let (name, path) = match rest {
                 ["--agent", n, p] => (*n, Some(*p)),
                 ["--agent", n] => (*n, None),
+                [f] if f.starts_with("--") => ("", None),
                 [p] => ("claude", Some(*p)),
                 [] => ("claude", None),
                 _ => ("", None),

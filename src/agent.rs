@@ -12,6 +12,17 @@ pub enum Agent {
     Claude,
 }
 
+/// Length of the text the model sees: string leaves only, not JSON keys or escaping.
+fn text_len(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.chars().count(),
+        Value::Array(a) => a.iter().map(text_len).sum(),
+        Value::Object(o) => o.values().map(text_len).sum(),
+        Value::Null => 0,
+        other => other.to_string().len(),
+    }
+}
+
 impl Agent {
     pub fn from_name(n: &str) -> Option<Agent> {
         match n {
@@ -25,11 +36,7 @@ impl Agent {
         match self {
             Agent::Claude => {
                 let out = v.get("tool_response").unwrap_or(&Value::Null);
-                let chars = match out {
-                    Value::Null => 0,
-                    Value::String(s) => s.chars().count(),
-                    o => o.to_string().chars().count(),
-                };
+                let chars = text_len(out);
                 HookInput {
                     output_chars: chars,
                     transcript: v.get("transcript_path").and_then(Value::as_str).map(String::from),

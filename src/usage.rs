@@ -15,6 +15,16 @@ pub struct Entry {
     pub tokens: u64,
 }
 
+/// (length, FNV hash) of the first n bytes of a file.
+fn head_fp(f: &Path, n: u64) -> (u64, u64) {
+    let mut buf = Vec::new();
+    if let Ok(fh) = fs::File::open(f) {
+        let _ = fh.take(n).read_to_end(&mut buf);
+    }
+    let h = buf.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+    (n, h)
+}
+
 fn walk(dir: &Path, since: f64, out: &mut Vec<PathBuf>, depth: u8) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -39,6 +49,8 @@ fn walk(dir: &Path, since: f64, out: &mut Vec<PathBuf>, depth: u8) {
 pub struct Cache {
     offsets: HashMap<String, u64>,
     entries: HashMap<String, Entry>,
+    /// Fingerprint of each log's first bytes (length, hash), to spot a file replaced by new content.
+    fps: HashMap<String, (u64, u64)>,
     /// When the logs were last walked; lets callers skip a rescan for a few seconds.
     pub scanned_at: f64,
 }
@@ -53,6 +65,11 @@ impl Cache {
                 c.offsets.insert(k.clone(), n);
             }
         }
+        for (k, e) in v["fps"].as_object().into_iter().flatten() {
+            if let (Some(n), Some(h)) = (e[0].as_u64(), e[1].as_u64()) {
+                c.fps.insert(k.clone(), (n, h));
+            }
+        }
         for (k, e) in v["entries"].as_object().into_iter().flatten() {
             if let (Some(ts), Some(t)) = (e[0].as_f64(), e[1].as_u64()) {
                 c.entries.insert(k.clone(), Entry { ts, tokens: t });
@@ -64,7 +81,7 @@ impl Cache {
     pub fn save(&self, path: &Path) {
         let entries: serde_json::Map<String, Value> =
             self.entries.iter().map(|(k, e)| (k.clone(), serde_json::json!([e.ts, e.tokens]))).collect();
-        let v = serde_json::json!({"scanned_at": self.scanned_at, "offsets": self.offsets, "entries": entries});
+        let v = serde_json::json!({"scanned_at": self.scanned_at, "offsets": self.offsets, "fps": self.fps, "entries": entries});
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         if fs::write(&tmp, v.to_string()).is_ok() && fs::rename(&tmp, path).is_err() {
             let _ = fs::remove_file(&tmp);
@@ -73,6 +90,13 @@ impl Cache {
 
     pub fn entries(&self) -> Vec<Entry> {
         self.entries.values().cloned().collect()
+    }
+
+    fn same_head(&self, key: &str, f: &Path) -> bool {
+        match self.fps.get(key) {
+            Some(&(n, h)) => head_fp(f, n) == (n, h),
+            None => true,
+        }
     }
 
     fn add(&mut self, id: String, e: Entry) {
@@ -90,12 +114,13 @@ impl Cache {
         let keys: std::collections::HashSet<String> = files.iter().map(|f| f.display().to_string()).collect();
         let off_before = self.offsets.len();
         self.offsets.retain(|k, _| keys.contains(k));
+        self.fps.retain(|k, _| keys.contains(k));
         let mut changed = self.offsets.len() != off_before;
         for f in files {
             let key = f.display().to_string();
             let Ok(len) = fs::metadata(&f).map(|m| m.len()) else { continue };
             let mut off = self.offsets.get(&key).copied().unwrap_or(0);
-            if len < off {
+            if len < off || !self.same_head(&key, &f) {
                 off = 0;
             }
             if len == off {
@@ -130,7 +155,8 @@ impl Cache {
                 self.add(id, Entry { ts, tokens });
             }
             if used > 0 {
-                self.offsets.insert(key, off + used as u64);
+                self.offsets.insert(key.clone(), off + used as u64);
+                self.fps.insert(key, head_fp(&f, (off + used as u64).min(64)));
                 changed = true;
             }
         }
