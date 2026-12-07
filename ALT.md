@@ -11,6 +11,6 @@ After each tool call a line like the one below is added to your context:
 - A tool output stays in context and is re-read on every later turn, so its real cost is its size times the turns left.
 - When an output is large (roughly over 5k tokens), re-run with a range, filter or narrower query instead of reading it whole.
 - In prompt mode the line arrives once per user prompt, as hook context beside the user's message, and `last turn spent N tok` replaces the output size: it is what the previous turn cost.
-- "turn N | total in I (cached C) out O | $cost | M min elapsed" is the session meter: running totals for this session. The line may show "ctx X / W tok": W is the context window.
-- Run `alt meter` in a shell at any time to read the session meter yourself (inside a subagent it reports the main session, while your own note shows the subagent's totals). Use these numbers to decide how to work: how much to read, when to narrow a query, when to batch calls.
+- "turn N | total in I (cached C) out O | $cost | M min elapsed" is the session meter: running totals for this session. Here a turn is one model response, not one user prompt. The line may show "ctx X / W tok": W is the context window.
+- In Claude Code, run `alt meter` in a shell at any time to read the session meter yourself (inside a subagent it reports the main session, while your own note shows the subagent's totals). Use these numbers to decide how to work: how much to read, when to narrow a query, when to batch calls.
 - Do not repeat the line back to the user unless asked.
