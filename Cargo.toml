@@ -1,0 +1,13 @@
+[package]
+name = "alt"
+version = "0.1.0"
+edition = "2021"
+description = "Allocation & Limit Tracker: a Claude Code PostToolUse hook that adds a usage note"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

@@ -1,0 +1,55 @@
+use serde_json::{json, Value};
+use std::io::Read;
+
+/// Rough token estimate: about 4 characters per token.
+fn est_tokens(v: &Value) -> usize {
+    let s = match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    s.chars().count().div_ceil(4)
+}
+
+/// Context size from the last assistant usage entry in the transcript.
+fn context_tokens(path: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines().rev().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let u = v.get("message")?.get("usage")?;
+        let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Some(g("input_tokens") + g("cache_read_input_tokens") + g("cache_creation_input_tokens"))
+    })
+}
+
+fn hook() -> i32 {
+    let mut input = String::new();
+    if std::io::stdin().read_to_string(&mut input).is_err() {
+        return 0;
+    }
+    let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+    let out = est_tokens(v.get("tool_response").unwrap_or(&Value::Null));
+    let ctx = v
+        .get("transcript_path")
+        .and_then(Value::as_str)
+        .and_then(context_tokens)
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "?".into());
+    let note = format!("[alt] ctx {ctx} tok | this output ~{out} tok");
+    println!(
+        "{}",
+        json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}})
+    );
+    0
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["hook", "claude"] => hook(),
+        _ => {
+            eprintln!("usage: alt hook claude");
+            2
+        }
+    };
+    std::process::exit(code);
+}
