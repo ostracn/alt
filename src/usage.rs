@@ -268,7 +268,6 @@ pub fn last_turn_spend(path: &Path) -> Option<u64> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Meter {
     pub turn: u64,
-    pub context: u64,
     /// All input tokens, cached reads and cache writes included.
     pub input: u64,
     pub cached: u64,
@@ -316,8 +315,7 @@ pub fn session_meter(path: &Path) -> Option<Meter> {
         }
         let ctx = fresh.saturating_add(read).saturating_add(write);
         if ctx > 0 {
-            m.context = ctx;
-            m.peak = m.peak.max(m.context);
+            m.peak = m.peak.max(ctx);
         }
         if let Some(ts) = v.get("timestamp").and_then(Value::as_str).and_then(crate::timeutil::parse_iso) {
             m.last_ts = Some(ts);

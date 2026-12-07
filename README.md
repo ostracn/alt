@@ -65,7 +65,7 @@ Sessions differ in task, so this is a comparison and not proof of cause; the rep
 
 | Agent | Status |
 | --- | --- |
-| Claude Code | supported: context, cache warm or cold, output size, 5h and 7d usage, reset, forecast |
+| Claude Code | supported: context, cache warm or cold, session meter, output size, 5h and 7d usage, reset, forecast |
 | Gemini CLI | hook adapter (AfterTool): output size only. It has no usage-log reader yet, and the adapter is untested against a real Gemini CLI |
 | others | planned, one adapter each in src/agent.rs |
 

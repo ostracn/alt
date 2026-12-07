@@ -49,6 +49,10 @@ fn sessions(root: &Path, since: f64) -> HashMap<String, Stat> {
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
+            // A log untouched since the window began cannot hold a session inside it.
+            if f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs_f64() < since) {
+                continue;
+            }
             let Some(m) = usage::session_meter(&path) else { continue };
             let (Some(first), Some(last)) = (m.first_ts, m.last_ts) else { continue };
             if last < since {

@@ -402,7 +402,10 @@ fn main() {
                     print!("{}", gain::report(&data_dir(), &root, timeutil::now(), days));
                     0
                 }
-                None => 2,
+                None => {
+                    eprintln!("alt gain: no Claude config directory found (set CLAUDE_CONFIG_DIR)");
+                    2
+                }
             }
         }
         ["meter"] | ["meter", _] => match meter_command(a.get(1).copied()) {
