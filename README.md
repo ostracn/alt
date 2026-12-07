@@ -33,7 +33,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 
 ## Prompt mode
 
-By default the note follows every tool call. `alt init --mode prompt` moves it to every user prompt instead (Claude's `UserPromptSubmit` hook; the other mode's hook is removed, `--mode tool` switches back). The note has the same fields, except that the output size is replaced by `last turn spent N tok`: what the previous answered turn cost, counted like the 5h figure. Nothing is added until a turn has finished.
+By default the note follows every tool call. `alt init --mode prompt` moves it to every user prompt instead (Claude's `UserPromptSubmit` hook; the other mode's hook is removed, `--mode tool` switches back). The note has the same fields, except that the output size is replaced by `last turn spent N tok`: what the previous answered turn cost, counted like the 5h figure. The turn figure appears once a turn has finished; the other fields are added from the first prompt.
 
 The model receives it as a separate "UserPromptSubmit hook additional context" block beside your message, not inside it and not inside any tool result. Claude Code passes hook context to the model only, but whether your own terminal also shows it depends on the version and on verbose or transcript mode.
 

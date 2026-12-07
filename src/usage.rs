@@ -205,7 +205,10 @@ pub fn last_turn_spend(path: &Path) -> Option<u64> {
             continue;
         }
         match v.get("type").and_then(Value::as_str) {
-            Some("user") if !v.get("isCompactSummary").and_then(Value::as_bool).unwrap_or(false) && !v.get("isMeta").and_then(Value::as_bool).unwrap_or(false) => {
+            Some("user") if !v.get("isCompactSummary").and_then(Value::as_bool).unwrap_or(false)
+                && v.pointer("/origin/kind").and_then(Value::as_str) != Some("task-notification")
+                && v.get("promptSource").and_then(Value::as_str) != Some("system")
+                && !v.get("isMeta").and_then(Value::as_bool).unwrap_or(false) => {
                 let tool_result = v.pointer("/message/content").and_then(Value::as_array).is_some_and(|a| a.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")));
                 if !tool_result {
                     prompts.push(i);
