@@ -21,6 +21,70 @@ fn context_tokens(path: &str) -> Option<u64> {
     })
 }
 
+/// Usage fields read from almux's /api/status.
+#[derive(Debug, PartialEq, Default)]
+struct Usage {
+    five_h: Option<f64>,
+    seven_d: Option<f64>,
+    hit_at: Option<f64>,
+    reset_at: Option<f64>,
+}
+
+fn pct(v: f64) -> f64 {
+    if v <= 1.0 { v * 100.0 } else { v }
+}
+
+/// Pick the login for this session (ALT_LOGIN, else one with live sessions, else the busiest 5h).
+fn parse_usage(body: &str, want: Option<&str>) -> Option<Usage> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let logins = v.get("logins")?.as_array()?;
+    let f = |l: &Value, k: &str| l.get(k).and_then(Value::as_f64);
+    let key = |l: &Value| f(l, "five_hour_utilization").unwrap_or(0.0);
+    let l = match want {
+        Some(n) => logins.iter().find(|l| l["name"] == n)?,
+        None => logins
+            .iter()
+            .filter(|l| l["session_count"].as_u64().unwrap_or(0) > 0)
+            .max_by(|a, b| key(a).total_cmp(&key(b)))
+            .or_else(|| logins.iter().max_by(|a, b| key(a).total_cmp(&key(b))))?,
+    };
+    Some(Usage {
+        five_h: f(l, "five_hour_utilization").map(pct),
+        seven_d: f(l, "seven_day_utilization").map(pct),
+        hit_at: l["forecast"].get("hit_at").and_then(Value::as_f64),
+        reset_at: l["forecast"].get("reset_at").and_then(Value::as_f64).or(f(l, "five_hour_reset")),
+    })
+}
+
+fn fetch_status() -> Option<String> {
+    use std::io::Write;
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+    let port = std::env::var("ALMUX_PORT").unwrap_or_else(|_| "7878".into());
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().ok()?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(150)).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
+    s.write_all(b"GET /api/status HTTP/1.0\r\nHost: localhost\r\n\r\n").ok()?;
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).ok()?;
+    buf.split_once("\r\n\r\n").map(|(_, b)| b.to_string())
+}
+
+/// Local clock time (HH:MM, UTC) from epoch seconds, to avoid a time dependency.
+fn clock(epoch: f64) -> String {
+    let s = epoch as i64 % 86400;
+    format!("{:02}:{:02}Z", s / 3600, s % 3600 / 60)
+}
+
+fn usage_note(u: &Usage) -> String {
+    let mut p = Vec::new();
+    if let Some(x) = u.five_h { p.push(format!("5h {x:.0}%")); }
+    if let Some(x) = u.seven_d { p.push(format!("7d {x:.0}%")); }
+    if let Some(x) = u.hit_at { p.push(format!("limit ~{}", clock(x))); }
+    if let Some(x) = u.reset_at { p.push(format!("reset {}", clock(x))); }
+    p.join(" | ")
+}
+
 fn hook() -> i32 {
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
@@ -34,7 +98,12 @@ fn hook() -> i32 {
         .and_then(context_tokens)
         .map(|c| c.to_string())
         .unwrap_or_else(|| "?".into());
-    let note = format!("[alt] ctx {ctx} tok | this output ~{out} tok");
+    let mut note = format!("[alt] ctx {ctx} tok | this output ~{out} tok");
+    let login = std::env::var("ALT_LOGIN").ok();
+    if let Some(u) = fetch_status().and_then(|b| parse_usage(&b, login.as_deref())) {
+        let t = usage_note(&u);
+        if !t.is_empty() { note.push_str(" | "); note.push_str(&t); }
+    }
     println!(
         "{}",
         json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}})
@@ -77,6 +146,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_parses_and_formats() {
+        let body = r#"{"logins":[{"name":"a","five_hour_utilization":0.5,"seven_day_utilization":38.0,"session_count":1,"forecast":{"percent":120,"hit_at":9000,"reset_at":21660}},{"name":"b","five_hour_utilization":0.9,"session_count":0}]}"#;
+        let u = parse_usage(body, None).unwrap();
+        assert_eq!(usage_note(&u), "5h 50% | 7d 38% | limit ~02:30Z | reset 06:01Z");
+        assert!(parse_usage(body, Some("zzz")).is_none());
+        assert!(parse_usage("nope", None).is_none());
+    }
 
     #[test]
     fn estimate_rounds_up_by_four_chars() {
