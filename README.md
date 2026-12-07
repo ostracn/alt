@@ -8,10 +8,25 @@ alt is an independent community tool. It is not affiliated with or endorsed by A
 
 ## Install
 
-    cargo install --path .
-    alt init --agent claude     # or: alt init --agent gemini
+Linux, macOS, WSL, or Git Bash on Windows, with the install script:
 
-alt init adds the post-tool hook to the agent's settings file, writes ALT.md next to it and imports it from the agent's memory file (CLAUDE.md or GEMINI.md). It keeps your other settings. Run it twice and nothing changes. Pass a settings path to target another config dir, for example `alt init ~/.claude-work/settings.json`.
+    curl -fsSL https://raw.githubusercontent.com/ostracn/alt/main/install.sh | sh
+
+It downloads the latest release binary into `~/.local/bin` (`ALT_INSTALL_DIR` changes that). With a Rust toolchain you can build instead:
+
+    cargo install --git https://github.com/ostracn/alt --locked
+
+Then plug it into your agent:
+
+    alt init -g                 # Claude Code, the config dir in use (CLAUDE_CONFIG_DIR, else ~/.claude)
+    alt init -g --all           # also every other ~/.claude* profile folder
+    alt init -g --dry-run       # show what would change, write nothing
+    alt init --agent gemini     # Gemini CLI
+    alt uninstall [--all]       # remove the hook, the @ALT.md import and ALT.md
+
+alt init adds the post-tool hook to the agent's settings file, writes ALT.md next to it and imports it from the agent's memory file (CLAUDE.md or GEMINI.md). It keeps your other settings. Run it twice and nothing changes. Pass a settings path to target any other config dir, for example `alt init ~/.almnc/profile/work/settings.json`. Restart the agent afterwards.
+
+Prebuilt binaries come from the release workflow when a `v*` tag is pushed. A winget package is not published yet.
 
 ## What the note shows
 

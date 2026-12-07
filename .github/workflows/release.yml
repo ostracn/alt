@@ -1,0 +1,40 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - {target: x86_64-unknown-linux-musl, os: ubuntu-latest, ext: tar.gz}
+          - {target: x86_64-apple-darwin, os: macos-13, ext: tar.gz}
+          - {target: aarch64-apple-darwin, os: macos-latest, ext: tar.gz}
+          - {target: x86_64-pc-windows-msvc, os: windows-latest, ext: zip}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          out="alt-${{ matrix.target }}"
+          mkdir "$out"
+          cp LICENSE README.md "$out"/
+          if [ "${{ matrix.ext }}" = zip ]; then
+            cp "target/${{ matrix.target }}/release/alt.exe" "$out"/
+            7z a "$out.zip" "$out" > /dev/null
+          else
+            cp "target/${{ matrix.target }}/release/alt" "$out"/
+            tar czf "$out.tar.gz" "$out"
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: alt-${{ matrix.target }}.${{ matrix.ext }}
