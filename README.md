@@ -27,7 +27,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 - Behaviour check: in 5 paired runs of a read-a-large-file task, with and without alt, the model used the same tools and cost the same within noise, so the note did not visibly change its choices on that task.
 - Usage counts input, output and cache-creation tokens. Cache reads are left out of the 5h and 7d totals (they are cheap) but are included in ctx.
 - Times are UTC.
-- Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,cache,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
+- Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,cache,out,meter,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
 - Several Claude config dirs: set CLAUDE_CONFIG_DIR per session. Each dir gets its own cache file. Dirs that symlink their projects folder to one place share the same logs, so they show the same totals.
 - Speed: logs are read incrementally into a cache in your user cache directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
 
@@ -41,7 +41,7 @@ The model receives it as a separate "UserPromptSubmit hook additional context" b
 
 The note carries a session meter in every mode: turn number, total input with its cached share, output, cost and minutes elapsed. Modes only decide where the note goes (after each tool call, or on each user prompt).
 
-    [alt] ctx 57507 / 60000 tok | cache warm | this output ~22 tok | turn 6 | total in 247,275 (cached 216,624) out 9,334 | $1.20 | 4.2 min elapsed | 5h 1.2M | reset 06:01Z
+    [alt] ctx 57507 / 60000 tok | cache warm | turn 6 | total in 247,275 (cached 216,624) out 9,334 | $1.20 | 4.2 min elapsed | this output ~22 tok | 5h 1.2M | reset 06:01Z
 
 A turn is one model response in the session transcript. Totals are the session's own (a subagent's hooks read the subagent's log). The context window and the price are not in any local log, so they are optional: `ALT_CONTEXT_WINDOW` (tokens) adds "/ N" to ctx, and `ALT_PRICE="in,cached,write,out"` (USD per million tokens) adds the cost. Without them those parts are left out rather than guessed. `meter` is a field name for `ALT_FIELDS`.
 

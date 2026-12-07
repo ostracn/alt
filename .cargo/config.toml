@@ -1,0 +1,3 @@
+[env]
+# Keep the test suite from writing notes to the real emissions log.
+ALT_NO_LOG = "1"

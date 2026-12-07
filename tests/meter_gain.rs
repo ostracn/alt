@@ -48,9 +48,9 @@ fn the_note_carries_the_session_meter_in_every_mode() {
 #[test]
 fn cost_comes_from_alt_price() {
     let t = transcript("alt-meter-price.jsonl");
-    // plain 530, cached 1000, written 1500, out 150 at 1,2,3,4 USD per million.
-    let out = alt(&["hook", "claude"], &[("ALT_FIELDS", "meter"), ("ALT_PRICE", "1,2,3,4")], &format!(r#"{{"transcript_path":"{t}"}}"#));
-    assert!(context(&out).contains(" | $0.01 | "), "{}", context(&out));
+    // plain 30, cached 1000, written 1500, out 150 at 1000,2000,3000,4000 USD per million.
+    let out = alt(&["hook", "claude"], &[("ALT_FIELDS", "meter"), ("ALT_PRICE", "1000,2000,3000,4000")], &format!(r#"{{"transcript_path":"{t}"}}"#));
+    assert!(context(&out).contains(" | $7.13 | "), "{}", context(&out));
 }
 
 #[test]

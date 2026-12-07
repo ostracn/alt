@@ -283,6 +283,7 @@ pub struct Meter {
 /// Totals over one transcript: a turn is one model response (largest usage per message id).
 pub fn session_meter(path: &Path) -> Option<Meter> {
     let text = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
+    let in_subagent_log = path.components().any(|c| c.as_os_str() == "subagents");
     let mut per: HashMap<String, [u64; 4]> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut m = Meter::default();
@@ -296,7 +297,7 @@ pub fn session_meter(path: &Path) -> Option<Meter> {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false) {
+        if !in_subagent_log && v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false) {
             continue;
         }
         let Some(u) = v.pointer("/message/usage") else { continue };

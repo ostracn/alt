@@ -83,7 +83,7 @@ fn default_cache(root: &std::path::Path) -> PathBuf {
     dir.join(format!("alt-cache-{h:016x}.json"))
 }
 
-/// Which note fields are on. ALT_FIELDS is a comma list of ctx,cache,out,5h,7d,limit,reset (default: all).
+/// Which note fields are on. ALT_FIELDS is a comma list of ctx,cache,out,meter,5h,7d,limit,reset (default: all).
 fn field_on(name: &str) -> bool {
     match std::env::var("ALT_FIELDS") {
         Ok(v) => v.split(',').any(|f| f.trim().eq_ignore_ascii_case(name)),
@@ -344,7 +344,13 @@ fn install_instructions(agent: Agent, settings: &std::path::Path) {
 /// else for the newest log of this directory's Claude project.
 fn meter_command(path: Option<&str>) -> Option<String> {
     let file = match path {
-        Some(p) => PathBuf::from(p),
+        Some(p) => {
+            let p = PathBuf::from(p);
+            if !p.is_file() {
+                return None;
+            }
+            p
+        }
         None => {
             let cwd = std::env::current_dir().ok()?.to_string_lossy().into_owned();
             // The shell the model starts inherits the session id and config directory, which name the log exactly.
@@ -376,7 +382,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let code = match a.as_slice() {
-        ["hook", name, rest @ ..] if rest.iter().all(|f| *f == "--prompt") => match Agent::from_name(name) {
+        ["hook", name, rest @ ..] if rest.is_empty() || *rest == ["--prompt"] => match Agent::from_name(name) {
             Some(ag) => hook(ag, !rest.is_empty()),
             None => {
                 eprintln!("{USAGE}");
@@ -384,7 +390,14 @@ fn main() {
             }
         },
         ["gain"] | ["gain", "--days", _] => {
-            let days = a.get(2).and_then(|d| d.parse().ok()).or_else(|| env_u64("ALT_GAIN_DAYS")).unwrap_or(30);
+            let days = match a.get(2) {
+                Some(d) => d.parse().ok(),
+                None => Some(env_u64("ALT_GAIN_DAYS").unwrap_or(30)),
+            };
+            let Some(days) = days else {
+                eprintln!("{USAGE}");
+                std::process::exit(2);
+            };
             match claude_logs() {
                 Some(root) => {
                     print!("{}", gain::report(&data_dir(), &root, timeutil::now(), days));
