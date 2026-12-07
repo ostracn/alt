@@ -42,12 +42,32 @@ fn hook() -> i32 {
     0
 }
 
+/// Register the PostToolUse hook in a Claude Code settings.json (idempotent).
+fn init(path: &str) -> i32 {
+    let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "alt".into());
+    let cmd = format!("{exe} hook claude");
+    let mut root: Value = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}));
+    let arr = root["hooks"]["PostToolUse"].take();
+    let mut arr = arr.as_array().cloned().unwrap_or_default();
+    let present = arr.iter().any(|e| e.to_string().contains("hook claude") && e.to_string().contains("alt"));
+    if !present {
+        arr.push(json!({"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}));
+    }
+    root["hooks"]["PostToolUse"] = Value::Array(arr);
+    if let Some(dir) = std::path::Path::new(path).parent() { let _ = std::fs::create_dir_all(dir); }
+    match std::fs::write(path, serde_json::to_string_pretty(&root).unwrap()) {
+        Ok(_) => { println!("{} {path}", if present { "already registered in" } else { "registered in" }); 0 }
+        Err(e) => { eprintln!("write failed: {e}"); 1 }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["hook", "claude"] => hook(),
+        ["init", path] => init(path),
         _ => {
-            eprintln!("usage: alt hook claude");
+            eprintln!("usage: alt hook claude | alt init <settings.json>");
             2
         }
     };
