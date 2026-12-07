@@ -19,9 +19,9 @@ alt init adds a PostToolUse hook to the agent's settings file and keeps your oth
 
 - ctx: exact context size from the last usage entry in the transcript.
 - ~ figures: estimates at about 4 characters per token.
-- 5h, 7d: tokens used in the window, summed from the session logs.
-- reset: the first request in the window plus 5 hours.
-- Percentages and the limit forecast need a budget, because the plan's real limit is not in any local file. Set ALT_BUDGET_5H and ALT_BUDGET_7D (tokens). The 7-day figure is shown only when ALT_BUDGET_7D is set.
+- 5h, 7d: tokens used in the window, summed from the session logs. A percentage is added when a budget is set.
+- reset: a window starts at its first request and lasts 5 hours; the next request after it ends starts a new one. Reset is the end of the window now running, and the 5h total counts only that window.
+- Percentages and the limit forecast need a budget, because the plan's real limit is not in any local file. Set ALT_BUDGET_5H and ALT_BUDGET_7D (tokens).
 - Times are UTC.
 - Speed: logs are read incrementally into a cache in the temp directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
 

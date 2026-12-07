@@ -26,7 +26,7 @@ fn context_tokens(path: &str) -> Option<u64> {
         let v: Value = serde_json::from_str(l).ok()?;
         let u = v.get("message")?.get("usage")?;
         let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-        Some(g("input_tokens") + g("cache_read_input_tokens") + g("cache_creation_input_tokens"))
+        Some(g("input_tokens").saturating_add(g("cache_read_input_tokens")).saturating_add(g("cache_creation_input_tokens")))
     })
 }
 
@@ -46,14 +46,14 @@ fn build_note(agent: Agent, v: &Value) -> String {
         let mut cache = usage::Cache::load(&cache_path);
         // Walking thousands of log files costs hundreds of ms, so rescan at most every ALT_SCAN_SECS.
         let every = env_u64("ALT_SCAN_SECS").unwrap_or(30) as f64;
-        if now - cache.scanned_at >= every {
+        if now - cache.scanned_at >= every || cache.scanned_at > now {
             cache.scan(&root, now - usage::D7);
             cache.scanned_at = now;
             cache.save(&cache_path);
         }
         let s = usage::summarize(&cache.entries(), now, b5, b7);
         note.push_str(" | ");
-        note.push_str(&usage::render(&s, b7.is_some()));
+        note.push_str(&usage::render(&s));
     }
     note
 }
@@ -67,10 +67,12 @@ fn hook(agent: Agent) -> i32 {
     0
 }
 
-/// Register the hook in an agent's settings file (idempotent, keeps other settings).
+/// Register the hook in an agent's settings file. Idempotent, repairs a stale path, keeps other
+/// settings, and refuses (exit 1, file untouched) anything it cannot read as the expected shape.
 fn init(agent: Agent, path: &str) -> i32 {
+    let _ = agent;
     let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "alt".into());
-    let cmd = format!("{exe} hook claude");
+    let cmd = format!("\"{exe}\" hook claude");
     let mut root: Value = match std::fs::read_to_string(path) {
         Ok(t) => match serde_json::from_str(&t) {
             Ok(v) => v,
@@ -79,21 +81,44 @@ fn init(agent: Agent, path: &str) -> i32 {
                 return 1;
             }
         },
-        Err(_) => json!({}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => {
+            eprintln!("cannot read {path}, leaving it unchanged: {e}");
+            return 1;
+        }
     };
-    let _ = agent;
-    let mut arr = root["hooks"]["PostToolUse"].as_array().cloned().unwrap_or_default();
-    let present = arr.iter().any(|e| e.to_string().contains("alt") && e.to_string().contains("hook claude"));
-    if !present {
-        arr.push(json!({"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}));
+    let wrong = |what: &str| {
+        eprintln!("{path}: {what}, leaving it unchanged");
+        1
+    };
+    let Some(obj) = root.as_object_mut() else { return wrong("top level is not an object") };
+    let Some(hooks) = obj.entry("hooks").or_insert_with(|| json!({})).as_object_mut() else { return wrong("hooks is not an object") };
+    let Some(arr) = hooks.entry("PostToolUse").or_insert_with(|| json!([])).as_array_mut() else {
+        return wrong("hooks.PostToolUse is not an array");
+    };
+    let (mut found, mut changed) = (false, false);
+    for e in arr.iter_mut() {
+        for h in e.get_mut("hooks").and_then(Value::as_array_mut).into_iter().flatten() {
+            let old = h.get("command").and_then(Value::as_str).map(String::from);
+            if let Some(c) = old.filter(|c| c.contains("alt") && c.contains("hook claude")) {
+                found = true;
+                if c != cmd {
+                    h["command"] = json!(cmd);
+                    changed = true;
+                }
+            }
+        }
     }
-    root["hooks"]["PostToolUse"] = Value::Array(arr);
+    if !found {
+        arr.push(json!({"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}));
+        changed = true;
+    }
     if let Some(dir) = std::path::Path::new(path).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     match std::fs::write(path, serde_json::to_string_pretty(&root).unwrap_or_default()) {
         Ok(_) => {
-            println!("{} {path}", if present { "already registered in" } else { "registered in" });
+            println!("{} {path}", if changed { "registered in" } else { "already registered in" });
             0
         }
         Err(e) => {

@@ -87,7 +87,10 @@ impl Cache {
         let mut files = Vec::new();
         walk(root, since, &mut files, 0);
         let before = self.entries.len();
-        let mut changed = false;
+        let keys: std::collections::HashSet<String> = files.iter().map(|f| f.display().to_string()).collect();
+        let off_before = self.offsets.len();
+        self.offsets.retain(|k, _| keys.contains(k));
+        let mut changed = self.offsets.len() != off_before;
         for f in files {
             let key = f.display().to_string();
             let Ok(len) = fs::metadata(&f).map(|m| m.len()) else { continue };
@@ -119,7 +122,7 @@ impl Cache {
                 let Some(u) = v.pointer("/message/usage") else { continue };
                 let Some(ts) = v.get("timestamp").and_then(Value::as_str).and_then(parse_iso) else { continue };
                 let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-                let tokens = g("input_tokens") + g("output_tokens") + g("cache_creation_input_tokens");
+                let tokens = g("input_tokens").saturating_add(g("output_tokens")).saturating_add(g("cache_creation_input_tokens"));
                 let id = v
                     .pointer("/message/id")
                     .and_then(Value::as_str)
@@ -147,17 +150,33 @@ pub struct Summary {
     pub pct7: Option<f64>,
 }
 
-/// Window totals, reset time and a limit forecast. Percentages and the forecast
+/// Window totals, reset time and a limit forecast. A window starts at its first request and
+/// lasts 5 hours; the next request after it ends starts a new one. Percentages and the forecast
 /// need a token budget, because the plan's real limit is not in any local file.
 pub fn summarize(entries: &[Entry], now: f64, b5: Option<u64>, b7: Option<u64>) -> Summary {
-    let in5: Vec<&Entry> = entries.iter().filter(|e| e.ts >= now - H5 && e.ts <= now).collect();
-    let used5: u64 = in5.iter().map(|e| e.tokens).sum();
-    let start = in5.iter().map(|e| e.ts).fold(f64::INFINITY, f64::min);
-    let reset5 = in5.first().map(|_| start + H5);
-    let used7: u64 = entries.iter().filter(|e| e.ts >= now - D7 && e.ts <= now).map(|e| e.tokens).sum();
+    let mut live: Vec<&Entry> = entries.iter().filter(|e| e.ts <= now).collect();
+    live.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+    let mut start: Option<f64> = None;
+    let mut used5: u64 = 0;
+    for e in &live {
+        match start {
+            Some(s) if e.ts < s + H5 => {}
+            _ => {
+                start = Some(e.ts);
+                used5 = 0;
+            }
+        }
+        used5 = used5.saturating_add(e.tokens);
+    }
+    let start = start.filter(|s| s + H5 > now);
+    if start.is_none() {
+        used5 = 0;
+    }
+    let reset5 = start.map(|s| s + H5);
+    let used7 = live.iter().filter(|e| e.ts >= now - D7).fold(0u64, |a, e| a.saturating_add(e.tokens));
     let pct = |u: u64, b: Option<u64>| b.filter(|b| *b > 0).map(|b| u as f64 * 100.0 / b as f64);
-    let hit = match (b5.filter(|b| *b > 0), reset5) {
-        (Some(b), Some(reset)) if used5 > 0 => {
+    let hit = match (b5.filter(|b| *b > 0), start, reset5) {
+        (Some(b), Some(start), Some(reset)) if used5 > 0 => {
             let h = if used5 >= b {
                 now
             } else {
@@ -181,19 +200,17 @@ fn fmt_tok(n: u64) -> String {
     }
 }
 
-pub fn render(s: &Summary, show7: bool) -> String {
+pub fn render(s: &Summary) -> String {
     use crate::timeutil::clock;
     let mut p = Vec::new();
     p.push(match s.pct5 {
         Some(x) => format!("5h {} ({x:.0}%)", fmt_tok(s.used5)),
         None => format!("5h {}", fmt_tok(s.used5)),
     });
-    if show7 {
-        p.push(match s.pct7 {
-            Some(x) => format!("7d {} ({x:.0}%)", fmt_tok(s.used7)),
-            None => format!("7d {}", fmt_tok(s.used7)),
-        });
-    }
+    p.push(match s.pct7 {
+        Some(x) => format!("7d {} ({x:.0}%)", fmt_tok(s.used7)),
+        None => format!("7d {}", fmt_tok(s.used7)),
+    });
     if let Some(h) = s.hit {
         p.push(format!("limit ~{}", clock(h)));
     }
@@ -242,13 +259,13 @@ mod tests {
         let s = summarize(&[], 1.0, Some(10), Some(10));
         assert_eq!(s.used5, 0);
         assert_eq!(s.reset5, None);
-        assert_eq!(render(&s, false), "5h 0 (0%)");
+        assert_eq!(render(&s), "5h 0 (0%) | 7d 0 (0%)");
     }
 
     #[test]
     fn renders_fields() {
         let s = Summary { used5: 1_200_000, reset5: Some(21660.0), pct5: Some(62.0), hit: Some(9000.0), used7: 4000, pct7: None };
-        assert_eq!(render(&s, true), "5h 1.2M (62%) | 7d 4k | limit ~02:30Z | reset 06:01Z");
+        assert_eq!(render(&s), "5h 1.2M (62%) | 7d 4k | limit ~02:30Z | reset 06:01Z");
     }
 
     #[test]
