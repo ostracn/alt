@@ -15,8 +15,16 @@ pub fn log_path(dir: &Path) -> PathBuf {
 
 /// Append one note to the log. Best effort: a failure never reaches the hook.
 pub fn record(dir: &Path, session: &str, mode: &str, chars: usize) {
-    if std::env::var_os("ALT_NO_LOG").is_some() {
+    if std::env::var("ALT_NO_LOG").is_ok_and(|v| !v.is_empty() && v != "0") {
         return;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    // Keep the log bounded: past 1 MiB, drop the older half.
+    if let Ok(text) = std::fs::read_to_string(log_path(dir)) {
+        if text.len() > 1 << 20 {
+            let keep: Vec<&str> = text.lines().skip(text.lines().count() / 2).collect();
+            let _ = std::fs::write(log_path(dir), format!("{}\n", keep.join("\n")));
+        }
     }
     let line = serde_json::json!({"ts": timeutil::now(), "session": session, "mode": mode, "chars": chars});
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path(dir)) {

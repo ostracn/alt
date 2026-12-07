@@ -123,7 +123,7 @@ fn meter_segment(m: &usage::Meter) -> String {
 fn build_note(agent: Agent, v: &Value, prompt: bool, bare: bool) -> String {
     let input = agent.parse(v);
     let mut parts: Vec<String> = Vec::new();
-    if agent == Agent::Claude && (field_on("ctx") || field_on("cache") || field_on("meter")) {
+    if agent == Agent::Claude && (field_on("ctx") || field_on("cache") || field_on("meter") || bare) {
         // Inside a subagent the hook still names the main transcript; the subagent's own log is beside it.
         let path = context_path(&input);
         let c = path.as_deref().and_then(|p| context_tokens(&p.to_string_lossy()));
@@ -141,7 +141,7 @@ fn build_note(agent: Agent, v: &Value, prompt: bool, bare: bool) -> String {
                 parts.push(if age <= *ttl { "cache warm" } else { "cache cold" }.to_string());
             }
         }
-        if let (true, Some(m)) = (field_on("meter"), path.as_deref().and_then(usage::session_meter)) {
+        if let (true, Some(m)) = (field_on("meter") || bare, path.as_deref().and_then(usage::session_meter)) {
             parts.push(meter_segment(&m));
         }
     }
@@ -365,7 +365,7 @@ fn meter_command(path: Option<&str>) -> Option<String> {
             let newest = |dir: PathBuf| {
                 std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl")).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
             };
-            newest(root.join(slug)).or_else(|| std::fs::read_dir(&root).ok()?.flatten().filter_map(|e| newest(e.path())).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()))?
+            newest(root.join(slug))?
         }
     };
     build_meter(&file)
@@ -392,7 +392,7 @@ fn main() {
         ["gain"] | ["gain", "--days", _] => {
             let days = match a.get(2) {
                 Some(d) => d.parse().ok(),
-                None => Some(env_u64("ALT_GAIN_DAYS").unwrap_or(30)),
+                None => Some(30),
             };
             let Some(days) = days else {
                 eprintln!("{USAGE}");
