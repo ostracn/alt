@@ -226,21 +226,29 @@ fn fmt_tok(n: u64) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn render(s: &Summary) -> String {
+    render_with(s, |_| true)
+}
+
+/// Render only the fields the caller allows: "5h", "7d", "limit", "reset".
+pub fn render_with(s: &Summary, allow: impl Fn(&str) -> bool) -> String {
     use crate::timeutil::clock;
     let mut p = Vec::new();
-    p.push(match s.pct5 {
-        Some(x) => format!("5h {} ({x:.0}%)", fmt_tok(s.used5)),
-        None => format!("5h {}", fmt_tok(s.used5)),
-    });
-    p.push(match s.pct7 {
-        Some(x) => format!("7d {} ({x:.0}%)", fmt_tok(s.used7)),
-        None => format!("7d {}", fmt_tok(s.used7)),
-    });
-    if let Some(h) = s.hit {
+    let mut tot = |key: &str, used: u64, pct: Option<f64>| {
+        if allow(key) {
+            p.push(match pct {
+                Some(x) => format!("{key} {} ({x:.0}%)", fmt_tok(used)),
+                None => format!("{key} {}", fmt_tok(used)),
+            });
+        }
+    };
+    tot("5h", s.used5, s.pct5);
+    tot("7d", s.used7, s.pct7);
+    if let Some(h) = s.hit.filter(|_| allow("limit")) {
         p.push(format!("limit ~{}", clock(h)));
     }
-    if let Some(r) = s.reset5 {
+    if let Some(r) = s.reset5.filter(|_| allow("reset")) {
         p.push(format!("reset {}", clock(r)));
     }
     p.join(" | ")

@@ -10,6 +10,7 @@ pub struct HookInput {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Agent {
     Claude,
+    Gemini,
 }
 
 /// Length of the text the model sees: string leaves only, not JSON keys or escaping.
@@ -24,16 +25,58 @@ fn text_len(v: &Value) -> usize {
 }
 
 impl Agent {
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Gemini => "gemini",
+        }
+    }
+
+    /// Name of the post-tool hook event in the agent's settings.
+    pub fn event(self) -> &'static str {
+        match self {
+            Agent::Claude => "PostToolUse",
+            Agent::Gemini => "AfterTool",
+        }
+    }
+
+    /// Where the agent keeps its settings, given the user's home directory.
+    pub fn settings_path(self, home: &std::path::Path) -> std::path::PathBuf {
+        match self {
+            Agent::Claude => std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| home.join(".claude"))
+                .join("settings.json"),
+            Agent::Gemini => home.join(".gemini").join("settings.json"),
+        }
+    }
+
+    /// Instruction file name and the memory file that should import it, if the agent has one.
+    pub fn memory_file(self) -> Option<&'static str> {
+        match self {
+            Agent::Claude => Some("CLAUDE.md"),
+            Agent::Gemini => Some("GEMINI.md"),
+        }
+    }
+
     pub fn from_name(n: &str) -> Option<Agent> {
         match n {
             "claude" => Some(Agent::Claude),
+            "gemini" => Some(Agent::Gemini),
             _ => None,
         }
     }
 
     /// Read the agent's post-tool hook JSON.
     pub fn parse(self, v: &Value) -> HookInput {
+        let transcript = v.get("transcript_path").and_then(Value::as_str).map(String::from);
         match self {
+            Agent::Gemini => {
+                let r = v.get("tool_response").unwrap_or(&Value::Null);
+                // Gemini returns the model-facing text as llmContent; returnDisplay is for the user.
+                let seen = r.get("llmContent").unwrap_or(r);
+                HookInput { output_chars: text_len(seen), transcript }
+            }
             Agent::Claude => {
                 let out = v.get("tool_response").unwrap_or(&Value::Null);
                 let chars = text_len(out);
@@ -48,7 +91,9 @@ impl Agent {
     /// Wrap the note in the agent's hook output format.
     pub fn render(self, note: &str) -> Value {
         match self {
-            Agent::Claude => json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}),
+            Agent::Claude | Agent::Gemini => {
+                json!({"hookSpecificOutput": {"hookEventName": self.event(), "additionalContext": note}})
+            }
         }
     }
 }
@@ -65,5 +110,15 @@ mod tests {
         assert_eq!(Agent::Claude.render("n")["hookSpecificOutput"]["additionalContext"], "n");
         assert_eq!(Agent::Claude.parse(&Value::Null), HookInput::default());
         assert_eq!(Agent::from_name("nope"), None);
+    }
+
+    #[test]
+    fn gemini_reads_llm_content_and_names_its_event() {
+        let v = json!({"tool_response": {"llmContent": "abcdefgh", "returnDisplay": "x".repeat(100)}});
+        assert_eq!(Agent::Gemini.parse(&v).output_chars, 8);
+        let out = Agent::Gemini.render("n");
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "AfterTool");
+        assert_eq!(Agent::Gemini.parse(&json!({"tool_response": "abcd"})).output_chars, 4);
+        assert_eq!(Agent::from_name("gemini"), Some(Agent::Gemini));
     }
 }
