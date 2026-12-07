@@ -23,7 +23,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 - reset: a window starts at its first request and lasts 5 hours; the next request after it ends starts a new one. Reset is the end of the window now running, and the 5h total counts only that window.
 - Percentages and the limit forecast need a budget, because the plan's real limit is not in any local file. Set ALT_BUDGET_5H and ALT_BUDGET_7D (tokens).
 - When a foreground subagent finishes, the note says `subagent spent 14k tok` (its own log, counted like the 5h figure; the size is shown instead if that log is missing) in place of the output size. A background subagent has no total at launch, so it shows the output size. The note is added after the subagent message, which is left unchanged.
-- `cache warm` or `cache cold`: the prompt cache lasts about 5 minutes after the last request, so this is "last request within 5 minutes". It is read from the transcript timestamp, not from the API.
+- `cache warm` or `cache cold`: the prompt cache lasts 5 minutes or 1 hour after a request, depending on the latest cache write recorded in the transcript. The field says whether the last request is still inside that time. It is read from the transcript, not from the API, and inside a subagent from that subagent's own log.
 - Behaviour check: in 5 paired runs of a read-a-large-file task, with and without alt, the model used the same tools and cost the same within noise, so the note did not visibly change its choices on that task.
 - Times are UTC.
 - Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,cache,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
@@ -34,7 +34,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 
 | Agent | Status |
 | --- | --- |
-| Claude Code | supported: context, output size, 5h and 7d usage, reset, forecast |
+| Claude Code | supported: context, cache warm or cold, output size, 5h and 7d usage, reset, forecast |
 | Gemini CLI | hook adapter (AfterTool): output size only. It has no usage-log reader yet, and the adapter is untested against a real Gemini CLI |
 | others | planned, one adapter each in src/agent.rs |
 
