@@ -27,7 +27,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 - Behaviour check: in 5 paired runs of a read-a-large-file task, with and without alt, the model used the same tools and cost the same within noise, so the note did not visibly change its choices on that task.
 - Usage counts input, output and cache-creation tokens. Cache reads are left out of the 5h and 7d totals (they are cheap) but are included in ctx.
 - Times are UTC.
-- Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,cache,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
+- Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,cache,meter,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
 - Several Claude config dirs: set CLAUDE_CONFIG_DIR per session. Each dir gets its own cache file. Dirs that symlink their projects folder to one place share the same logs, so they show the same totals.
 - Speed: logs are read incrementally into a cache in your user cache directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
 
@@ -37,11 +37,35 @@ By default the note follows every tool call. `alt init --mode prompt` moves it t
 
 The model receives it as a separate "UserPromptSubmit hook additional context" block beside your message, not inside it and not inside any tool result. Claude Code passes hook context to the model only, but whether your own terminal also shows it depends on the version and on verbose or transcript mode.
 
+## Session meter
+
+The note carries a session meter in every mode: turn number, total input with its cached share, output, cost and minutes elapsed. Modes only decide where the note goes (after each tool call, or on each user prompt).
+
+    [alt] ctx 57507 / 60000 tok | cache warm | turn 6 | total in 247,275 (cached 216,624) out 9,334 | $1.20 | 4.2 min elapsed | this output ~22 tok | 5h 1.2M | reset 06:01Z
+
+A turn is one model response in the session transcript. Totals are the session's own (a subagent's hooks read the subagent's log). The context window and the price are not in any local log, so they are optional: `ALT_CONTEXT_WINDOW` (tokens) adds "/ N" to ctx, and `ALT_PRICE="in,cached,write,out"` (USD per million tokens) adds the cost. Without them those parts are left out rather than guessed. `meter` is a field name for `ALT_FIELDS`.
+
+The model can also ask for the meter whenever it likes: `alt meter` prints it for the session named by `CLAUDE_CODE_SESSION_ID` (which Claude Code sets in the shells it starts), else the newest log of the current project, or for a log path you give.
+
+## Gain
+
+`alt gain [--days N]` reports whether sessions that carried alt's notes ran differently from those that did not. alt logs each note it sends (session, mode, size, in `alt/alt-emissions.jsonl` in your cache directory; `ALT_NO_LOG=1` stops that). It then measures every Claude session log in the window and compares, by median, sessions with notes against sessions without them that began after the first note: turns, peak context, tokens per session and per turn. It also reports how many tokens the notes themselves added.
+
+    alt gain, last 30 days (medians)
+    notes sent: 214, about 9k tok in total (42 tok each)
+    sessions of 3+ turns: 12 with alt, 31 without (since the first note)
+
+                        with alt   without   change
+    peak context             58k       75k     -23%
+
+Sessions differ in task, so this is a comparison and not proof of cause; the report says how many sessions each side has.
+
+
 ## Agents
 
 | Agent | Status |
 | --- | --- |
-| Claude Code | supported: context, cache warm or cold, output size, 5h and 7d usage, reset, forecast |
+| Claude Code | supported: context, cache warm or cold, session meter, output size, 5h and 7d usage, reset, forecast |
 | Gemini CLI | hook adapter (AfterTool): output size only. It has no usage-log reader yet, and the adapter is untested against a real Gemini CLI |
 | others | planned, one adapter each in src/agent.rs |
 
