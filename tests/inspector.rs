@@ -1462,3 +1462,85 @@ mod pr12b {
         );
     }
 }
+
+
+/// Inspector tests for pr12c.
+mod pr12c {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output, Stdio};
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("alt-insp12c-{name}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("projects")).unwrap();
+        std::fs::create_dir_all(d.join("xdg")).unwrap();
+        d
+    }
+
+    fn run(dir: &Path, args: &[&str], envs: &[(&str, &str)], stdin: &str) -> Output {
+        let xdg = dir.join("xdg");
+        let mut c = Command::new(env!("CARGO_BIN_EXE_alt"));
+        c.args(args)
+            .current_dir(dir)
+            .env_remove("ALT_BUDGET_5H")
+            .env_remove("ALT_BUDGET_7D")
+            .env_remove("ALT_FIELDS")
+            .env_remove("ALT_CONTEXT_WINDOW")
+            .env_remove("ALT_PRICE")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env("ALT_NO_LOG", "1")
+            .env("CLAUDE_CONFIG_DIR", dir)
+            .env("ALT_CACHE", dir.join("cache.json"))
+            .env("XDG_CACHE_HOME", &xdg)
+            .env("LOCALAPPDATA", &xdg);
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let mut ch = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        ch.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        ch.wait_with_output().unwrap()
+    }
+
+    fn one_turn_log(path: &Path) {
+        std::fs::write(path, r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m1","usage":{"input_tokens":100,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}}"#).unwrap();
+    }
+
+    fn context(o: &Output) -> String {
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").to_string()
+    }
+
+    fn slash(p: &Path) -> String {
+        p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+    }
+
+    #[test]
+    fn inspector_pr12c_hook_with_logging_off_and_a_moved_cache_creates_no_cache_dir() {
+        let d = scratch("nolog");
+        let t = d.join("t.jsonl");
+        one_turn_log(&t);
+        let input = format!(r#"{{"transcript_path":"{}"}}"#, slash(&t));
+        let o = run(&d, &["hook", "claude"], &[("ALT_FIELDS", "meter")], &input);
+        assert!(context(&o).contains("turn 1 |"), "{:?}", context(&o));
+        assert!(
+            !d.join("xdg").join("alt").exists(),
+            "ALT_NO_LOG=1 and ALT_CACHE elsewhere, yet the hook created alt/ in the user's cache directory"
+        );
+    }
+
+    #[test]
+    fn inspector_pr12c_readme_fields_list_follows_the_note_order() {
+        let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
+        let line = readme.lines().find(|l| l.starts_with("- Fields:")).expect("README Fields line");
+        let list: Vec<&str> = line.split("comma list of ").nth(1).expect("comma list").split('.').next().unwrap().split(',').map(str::trim).collect();
+        let pos = |n: &str| list.iter().position(|f| *f == n).unwrap_or_else(|| panic!("{n} missing from {list:?}"));
+        let d = scratch("order");
+        let t = d.join("t.jsonl");
+        one_turn_log(&t);
+        let input = format!(r#"{{"transcript_path":"{}","tool_response":"abcdefgh"}}"#, slash(&t));
+        let n = context(&run(&d, &["hook", "claude"], &[("ALT_FIELDS", "ctx,cache,out,meter")], &input));
+        let meter_first = n.find("| turn ").expect("meter in note") < n.find("this output").expect("out in note");
+        assert_eq!(pos("meter") < pos("out"), meter_first, "README lists {list:?} but the note reads {n:?}");
+    }
+}
