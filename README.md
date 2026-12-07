@@ -25,7 +25,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 - Times are UTC.
 - Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
 - Several Claude config dirs: set CLAUDE_CONFIG_DIR per session. Each dir gets its own cache file. Dirs that symlink their projects folder to one place share the same logs, so they show the same totals.
-- Speed: logs are read incrementally into a cache in the temp directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
+- Speed: logs are read incrementally into a cache in your user cache directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
 
 ## Agents
 

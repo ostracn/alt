@@ -53,12 +53,17 @@ pub struct Cache {
     fps: HashMap<String, (u64, u64)>,
     /// When the logs were last walked; lets callers skip a rescan for a few seconds.
     pub scanned_at: f64,
+    /// Log root this cache was built from; a different root starts fresh.
+    pub root: String,
 }
 
 impl Cache {
-    pub fn load(path: &Path) -> Cache {
-        let mut c = Cache::default();
+    pub fn load(path: &Path, root: &str) -> Cache {
+        let mut c = Cache { root: root.to_string(), ..Cache::default() };
         let Some(v) = fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return c };
+        if v["root"].as_str() != Some(root) {
+            return c;
+        }
         c.scanned_at = v["scanned_at"].as_f64().unwrap_or(0.0);
         for (k, o) in v["offsets"].as_object().into_iter().flatten() {
             if let Some(n) = o.as_u64() {
@@ -81,7 +86,7 @@ impl Cache {
     pub fn save(&self, path: &Path) {
         let entries: serde_json::Map<String, Value> =
             self.entries.iter().map(|(k, e)| (k.clone(), serde_json::json!([e.ts, e.tokens]))).collect();
-        let v = serde_json::json!({"scanned_at": self.scanned_at, "offsets": self.offsets, "fps": self.fps, "entries": entries});
+        let v = serde_json::json!({"root": self.root, "scanned_at": self.scanned_at, "offsets": self.offsets, "fps": self.fps, "entries": entries});
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         if fs::write(&tmp, v.to_string()).is_ok() && fs::rename(&tmp, path).is_err() {
             let _ = fs::remove_file(&tmp);
@@ -335,7 +340,7 @@ mod tests {
         // save and load round trip
         let cp = dir.join("cache.json");
         c.save(&cp);
-        let mut c2 = Cache::load(&cp);
+        let mut c2 = Cache::load(&cp, "");
         assert_eq!(c2, c);
         assert!(!c2.scan(&dir, 0.0));
     }

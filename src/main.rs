@@ -68,7 +68,7 @@ fn claude_logs() -> Option<PathBuf> {
 fn build_note(agent: Agent, v: &Value) -> String {
     let input = agent.parse(v);
     let mut parts: Vec<String> = Vec::new();
-    if field_on("ctx") {
+    if field_on("ctx") && agent == Agent::Claude {
         let ctx = input.transcript.as_deref().and_then(context_tokens).map_or("?".to_string(), |c| c.to_string());
         parts.push(format!("ctx {ctx} tok"));
     }
@@ -77,10 +77,11 @@ fn build_note(agent: Agent, v: &Value) -> String {
     }
     let (b5, b7) = (env_u64("ALT_BUDGET_5H"), env_u64("ALT_BUDGET_7D"));
     // Usage windows come from the agent's own logs; only Claude's log format is read so far.
-    if let Some(root) = claude_logs().filter(|_| agent == Agent::Claude) {
+    let wants_usage = ["5h", "7d", "limit", "reset"].iter().any(|f| field_on(f));
+    if let Some(root) = claude_logs().filter(|_| agent == Agent::Claude && wants_usage) {
         let now = timeutil::now();
         let cache_path = std::env::var_os("ALT_CACHE").map(PathBuf::from).unwrap_or_else(|| default_cache(&root));
-        let mut cache = usage::Cache::load(&cache_path);
+        let mut cache = usage::Cache::load(&cache_path, &root.to_string_lossy());
         // Walking thousands of log files costs hundreds of ms, so rescan at most every ALT_SCAN_SECS.
         let every = env_u64("ALT_SCAN_SECS").unwrap_or(30) as f64;
         if now - cache.scanned_at >= every || cache.scanned_at > now {
@@ -180,15 +181,26 @@ const ALT_MD: &str = include_str!("../ALT.md");
 /// Put ALT.md next to the settings file and have the agent's memory file import it.
 fn install_instructions(agent: Agent, settings: &std::path::Path) {
     let Some(dir) = settings.parent() else { return };
-    if std::fs::write(dir.join("ALT.md"), ALT_MD).is_err() {
+    if let Err(e) = std::fs::write(dir.join("ALT.md"), ALT_MD) {
+        eprintln!("cannot write {}: {e}", dir.join("ALT.md").display());
         return;
     }
     let Some(mem) = agent.memory_file() else { return };
     let p = dir.join(mem);
-    let cur = std::fs::read_to_string(&p).unwrap_or_default();
+    let cur = match std::fs::read(&p) {
+        Ok(b) => match String::from_utf8(b) {
+            Ok(s) => s,
+            Err(_) => return eprintln!("{} is not UTF-8; add @ALT.md to it yourself", p.display()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return eprintln!("cannot read {}: {e}", p.display()),
+    };
     if !cur.lines().any(|l| l.trim() == "@ALT.md") {
-        let sep = if cur.is_empty() || cur.ends_with('\n') { "" } else { "\n" };
-        let _ = std::fs::write(&p, format!("{cur}{sep}@ALT.md\n"));
+        let nl = if cur.contains("\r\n") { "\r\n" } else { "\n" };
+        let sep = if cur.is_empty() || cur.ends_with('\n') { "" } else { nl };
+        if let Err(e) = std::fs::write(&p, format!("{cur}{sep}@ALT.md{nl}")) {
+            eprintln!("cannot write {}: {e}", p.display());
+        }
     }
 }
 
