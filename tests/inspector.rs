@@ -1746,3 +1746,51 @@ mod pr12e {
         );
     }
 }
+
+
+
+/// Inspector tests for pr12f.
+mod pr12f {
+    use std::path::PathBuf;
+    use std::process::{Command, Output, Stdio};
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("alt-insp12f-{name}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("projects").join("p")).unwrap();
+        std::fs::create_dir_all(d.join("alt")).unwrap();
+        d
+    }
+
+    fn gain(dir: &PathBuf, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_alt"))
+            .arg("gain")
+            .args(args)
+            .current_dir(dir)
+            .env_remove("ALT_BUDGET_5H")
+            .env_remove("ALT_BUDGET_7D")
+            .env_remove("ALT_FIELDS")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env("ALT_NO_LOG", "1")
+            .env("CLAUDE_CONFIG_DIR", dir)
+            .env("ALT_CACHE", dir.join("cache.json"))
+            .env("XDG_CACHE_HOME", dir)
+            .env("LOCALAPPDATA", dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn inspector_pr12f_gain_does_not_deny_notes_it_has_recorded() {
+        let d = scratch("othercfg");
+        let line = "{\"ts\":1767225500.0,\"session\":\"sess-from-another-config-dir\",\"mode\":\"tool\",\"chars\":170}\n";
+        std::fs::write(d.join("alt").join("alt-emissions.jsonl"), line.repeat(3)).unwrap();
+        let o = gain(&d, &["--days", "36500"]);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(
+            !out.contains("no notes recorded") && !out.contains("Run a session with the hook installed first"),
+            "the emissions log holds 3 notes inside the window (their session logs are under another CLAUDE_CONFIG_DIR, which README supports), yet alt gain says none were recorded and to install the hook: {out:?}"
+        );
+    }
+}
