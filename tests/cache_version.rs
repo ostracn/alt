@@ -6,6 +6,8 @@ fn hook(cfg: &std::path::Path, cache: &std::path::Path) -> String {
         .args(["hook", "claude"])
         .env("CLAUDE_CONFIG_DIR", cfg)
         .env("ALT_CACHE", cache)
+        .env_remove("ALT_BUDGET_5H")
+        .env_remove("ALT_BUDGET_7D")
         .env("ALT_SCAN_SECS", "0")
         .env("ALT_FIELDS", "5h")
         .stdin(Stdio::null())
