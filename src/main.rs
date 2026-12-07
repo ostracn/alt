@@ -175,6 +175,15 @@ fn hook(agent: Agent, prompt: bool) -> i32 {
 
 /// Register the hook in an agent's settings file. Idempotent, repairs a stale path, keeps other
 /// settings, and refuses (exit 1, file untouched) anything it cannot read as the expected shape.
+/// True when the command is alt itself ("<path>/alt[.exe] hook <agent> ..."), not a tool whose path merely contains "alt".
+fn is_alt_hook(c: &str, sub: &str) -> bool {
+    let Some(i) = c.find(&format!(" {sub}")) else { return false };
+    let prog = c[..i].trim().trim_matches('"');
+    let stem = prog.rsplit(['/', '\\']).next().unwrap_or("");
+    let own = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()));
+    stem.strip_suffix(".exe").unwrap_or(stem) == "alt" || own.is_some_and(|o| stem.strip_suffix(".exe").unwrap_or(stem) == o)
+}
+
 fn init(agent: Agent, path: &str, prompt: bool) -> i32 {
     let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "alt".into());
     let Some(event) = (if prompt { agent.prompt_event() } else { Some(agent.event()) }) else {
@@ -211,14 +220,21 @@ fn init(agent: Agent, path: &str, prompt: bool) -> i32 {
     let cmd_other = format!("hook {}", agent.name());
     if let Some(oe) = other {
         if let Some(oa) = hooks.get_mut(oe).and_then(Value::as_array_mut) {
+            let mut emptied: Vec<bool> = Vec::new();
             for e in oa.iter_mut() {
                 if let Some(hs) = e.get_mut("hooks").and_then(Value::as_array_mut) {
                     let n = hs.len();
-                    hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("alt") && c.contains(&cmd_other)));
-                    changed |= hs.len() != n;
+                    hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| is_alt_hook(c, &cmd_other)));
+                    if hs.len() != n {
+                        changed = true;
+                        emptied.push(hs.is_empty());
+                        continue;
+                    }
                 }
+                emptied.push(false);
             }
-            oa.retain(|e| e.get("hooks").and_then(Value::as_array).is_none_or(|h| !h.is_empty()));
+            let mut it = emptied.into_iter();
+            oa.retain(|_| !it.next().unwrap_or(false));
         }
         if hooks.get(oe).and_then(Value::as_array).is_some_and(Vec::is_empty) {
             hooks.remove(oe);
@@ -228,7 +244,7 @@ fn init(agent: Agent, path: &str, prompt: bool) -> i32 {
     for e in arr.iter_mut() {
         for h in e.get_mut("hooks").and_then(Value::as_array_mut).into_iter().flatten() {
             let old = h.get("command").and_then(Value::as_str).map(String::from);
-            if let Some(c) = old.filter(|c| c.contains("alt") && c.contains(&format!("hook {}", agent.name()))) {
+            if let Some(c) = old.filter(|c| is_alt_hook(c, &cmd_other)) {
                 found = true;
                 if c != cmd {
                     h["command"] = json!(cmd);

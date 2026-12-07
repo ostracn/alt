@@ -198,16 +198,19 @@ pub fn last_turn_spend(path: &Path) -> Option<u64> {
     let text = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
     let mut prompts: Vec<usize> = Vec::new();
     let mut spend: Vec<(usize, String, u64)> = Vec::new();
+    let mut agents: Vec<(usize, String)> = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         if v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false) {
             continue;
         }
         match v.get("type").and_then(Value::as_str) {
-            Some("user") if !v.get("isMeta").and_then(Value::as_bool).unwrap_or(false) => {
+            Some("user") if !v.get("isCompactSummary").and_then(Value::as_bool).unwrap_or(false) && !v.get("isMeta").and_then(Value::as_bool).unwrap_or(false) => {
                 let tool_result = v.pointer("/message/content").and_then(Value::as_array).is_some_and(|a| a.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result")));
                 if !tool_result {
                     prompts.push(i);
+                } else if let Some(a) = v.pointer("/toolUseResult/agentId").and_then(Value::as_str) {
+                    agents.push((i, a.to_string()));
                 }
             }
             Some("assistant") => {
@@ -230,7 +233,28 @@ pub fn last_turn_spend(path: &Path) -> Option<u64> {
             *e = (*e).max(*t);
         }
     }
-    Some(best.values().fold(0u64, |a, b| a.saturating_add(*b)))
+    // Subagents run in this turn keep their own logs beside the session log.
+    let dir = path.with_extension("").join("subagents");
+    let mut sub: HashMap<String, u64> = HashMap::new();
+    for (i, a) in &agents {
+        if *i > start && *i < end {
+            let Ok(t) = fs::read(dir.join(format!("agent-{a}.jsonl"))) else { continue };
+            for line in String::from_utf8_lossy(&t).lines() {
+                let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+                let Some(u) = v.pointer("/message/usage") else { continue };
+                if v.get("type").and_then(Value::as_str) != Some("assistant") {
+                    continue;
+                }
+                let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+                let n = g("input_tokens").saturating_add(g("output_tokens")).saturating_add(g("cache_creation_input_tokens"));
+                let id = v.pointer("/message/id").and_then(Value::as_str).map_or_else(|| format!("{a}:{line}"), |s| format!("{a}:{s}"));
+                let e = sub.entry(id).or_insert(0);
+                *e = (*e).max(n);
+            }
+        }
+    }
+    let total = best.values().chain(sub.values()).fold(0u64, |a, b| a.saturating_add(*b));
+    Some(total)
 }
 
 #[derive(Debug, Default, PartialEq)]
