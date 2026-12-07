@@ -221,7 +221,7 @@ pub fn summarize(entries: &[Entry], now: f64, b5: Option<u64>, b7: Option<u64>) 
     Summary { used5, reset5, pct5: pct(used5, b5), hit, used7, pct7: pct(used7, b7) }
 }
 
-fn fmt_tok(n: u64) -> String {
+pub fn fmt_tok(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1e6)
     } else if n >= 1000 {
