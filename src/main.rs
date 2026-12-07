@@ -15,22 +15,47 @@ fn env_u64(k: &str) -> Option<u64> {
     std::env::var(k).ok().and_then(|v| v.trim().parse().ok())
 }
 
+/// What the last non-empty usage entry of a transcript says.
+#[derive(Debug, PartialEq)]
+struct Ctx {
+    tokens: u64,
+    ts: Option<f64>,
+    /// Seconds the prompt cache lives after a request, from the latest cache write (1 h or 5 min).
+    ttl: f64,
+}
+
 /// Context size from the last non-empty usage entry. Reads a growing tail of the transcript,
 /// so a large tool result after the last usage entry does not hide it.
-fn context_tokens(path: &str) -> Option<u64> {
+fn context_tokens(path: &str) -> Option<Ctx> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     for tail in [512u64 << 10, 4 << 20, 32 << 20, u64::MAX] {
         f.seek(SeekFrom::Start(len.saturating_sub(tail))).ok()?;
         let mut buf = Vec::new();
         f.read_to_end(&mut buf).ok()?;
-        let found = String::from_utf8_lossy(&buf).lines().rev().find_map(|l| {
-            let v: Value = serde_json::from_str(l).ok()?;
-            let u = v.get("message")?.get("usage")?;
+        let text = String::from_utf8_lossy(&buf);
+        let mut found: Option<Ctx> = None;
+        for l in text.lines().rev() {
+            let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+            let Some(u) = v.get("message").and_then(|m| m.get("usage")) else { continue };
             let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
             let t = g("input_tokens").saturating_add(g("cache_read_input_tokens")).saturating_add(g("cache_creation_input_tokens"));
-            (t > 0).then_some(t)
-        });
+            if t == 0 {
+                continue;
+            }
+            if found.is_none() {
+                let ts = v.get("timestamp").and_then(Value::as_str).and_then(timeutil::parse_iso);
+                found = Some(Ctx { tokens: t, ts, ttl: 300.0 });
+            }
+            // The newest entry that wrote to the cache says which lifetime it has.
+            if g("cache_creation_input_tokens") > 0 {
+                let h1 = u.pointer("/cache_creation/ephemeral_1h_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(c) = found.as_mut() {
+                    c.ttl = if h1 > 0 { 3600.0 } else { 300.0 };
+                }
+                break;
+            }
+        }
         if found.is_some() || tail >= len {
             return found;
         }
@@ -52,7 +77,7 @@ fn default_cache(root: &std::path::Path) -> PathBuf {
     dir.join(format!("alt-cache-{h:016x}.json"))
 }
 
-/// Which note fields are on. ALT_FIELDS is a comma list of ctx,out,5h,7d,limit,reset (default: all).
+/// Which note fields are on. ALT_FIELDS is a comma list of ctx,cache,out,5h,7d,limit,reset (default: all).
 fn field_on(name: &str) -> bool {
     match std::env::var("ALT_FIELDS") {
         Ok(v) => v.split(',').any(|f| f.trim().eq_ignore_ascii_case(name)),
@@ -68,9 +93,27 @@ fn claude_logs() -> Option<PathBuf> {
 fn build_note(agent: Agent, v: &Value) -> String {
     let input = agent.parse(v);
     let mut parts: Vec<String> = Vec::new();
-    if field_on("ctx") && agent == Agent::Claude {
-        let ctx = input.transcript.as_deref().and_then(context_tokens).map_or("?".to_string(), |c| c.to_string());
-        parts.push(format!("ctx {ctx} tok"));
+    if agent == Agent::Claude && (field_on("ctx") || field_on("cache")) {
+        // Inside a subagent the hook still names the main transcript; the subagent's own log is beside it.
+        let path = match (input.agent_id.as_deref(), input.transcript.as_deref()) {
+            (Some(id), Some(t)) => {
+                let sub = std::path::Path::new(t).with_extension("").join("subagents").join(format!("agent-{id}.jsonl"));
+                if sub.is_file() { Some(sub.to_string_lossy().into_owned()) } else { Some(t.to_string()) }
+            }
+            (None, Some(t)) => Some(t.to_string()),
+            _ => None,
+        };
+        let c = path.as_deref().and_then(context_tokens);
+        if field_on("ctx") {
+            parts.push(format!("ctx {} tok", c.as_ref().map_or("?".to_string(), |c| c.tokens.to_string())));
+        }
+        // Warm while the last request is younger than the cache lifetime; an unknown or future age says nothing.
+        if let (true, Some(Ctx { ts: Some(ts), ttl, .. })) = (field_on("cache"), c.as_ref()) {
+            let age = timeutil::now() - ts;
+            if age >= -60.0 {
+                parts.push(if age <= *ttl { "cache warm" } else { "cache cold" }.to_string());
+            }
+        }
     }
     if field_on("out") {
         // The subagent's own log is <session>/subagents/agent-<id>.jsonl beside the main transcript.
@@ -266,7 +309,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(context_tokens(p.to_str().unwrap()), Some(35));
+        assert_eq!(context_tokens(p.to_str().unwrap()).map(|c| c.tokens), Some(35));
         assert_eq!(context_tokens("/no/such/file"), None);
     }
 
