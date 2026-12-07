@@ -73,7 +73,15 @@ fn build_note(agent: Agent, v: &Value) -> String {
         parts.push(format!("ctx {ctx} tok"));
     }
     if field_on("out") {
-        parts.push(format!("this output ~{} tok", input.output_chars.div_ceil(4)));
+        // The subagent's own log is <session>/subagents/agent-<id>.jsonl beside the main transcript.
+        let spend = input.subagent_id.as_deref().zip(input.transcript.as_deref()).and_then(|(id, t)| {
+            let t = std::path::Path::new(t);
+            usage::log_spend(&t.with_extension("").join("subagents").join(format!("agent-{id}.jsonl")))
+        });
+        match spend {
+            Some(t) => parts.push(format!("subagent spent {} tok", usage::fmt_tok(t))),
+            None => parts.push(format!("this output ~{} tok", input.output_chars.div_ceil(4))),
+        }
     }
     let (b5, b7) = (env_u64("ALT_BUDGET_5H"), env_u64("ALT_BUDGET_7D"));
     // Usage windows come from the agent's own logs; only Claude's log format is read so far.

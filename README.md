@@ -22,6 +22,7 @@ alt init adds the post-tool hook to the agent's settings file, writes ALT.md nex
 - 5h, 7d: tokens used in the window, summed from the session logs. A percentage is added when a budget is set.
 - reset: a window starts at its first request and lasts 5 hours; the next request after it ends starts a new one. Reset is the end of the window now running, and the 5h total counts only that window.
 - Percentages and the limit forecast need a budget, because the plan's real limit is not in any local file. Set ALT_BUDGET_5H and ALT_BUDGET_7D (tokens).
+- When a foreground subagent finishes, the note says `subagent spent 14k tok` (its own log, counted like the 5h figure; the size is shown instead if that log is missing) in place of the output size. A background subagent has no total at launch, so it shows the output size. The note is added after the subagent message, which is left unchanged.
 - Times are UTC.
 - Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
 - Several Claude config dirs: set CLAUDE_CONFIG_DIR per session. Each dir gets its own cache file. Dirs that symlink their projects folder to one place share the same logs, so they show the same totals.

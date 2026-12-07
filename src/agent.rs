@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 #[derive(Debug, Default, PartialEq)]
 pub struct HookInput {
     pub output_chars: usize,
+    /// Id of the finished subagent when this call was a subagent hand-back.
+    pub subagent_id: Option<String>,
     pub transcript: Option<String>,
 }
 
@@ -75,13 +77,14 @@ impl Agent {
                 let r = v.get("tool_response").unwrap_or(&Value::Null);
                 // Gemini returns the model-facing text as llmContent; returnDisplay is for the user.
                 let seen = r.get("llmContent").unwrap_or(r);
-                HookInput { output_chars: text_len(seen), transcript }
+                HookInput { output_chars: text_len(seen), subagent_id: None, transcript }
             }
             Agent::Claude => {
                 let out = v.get("tool_response").unwrap_or(&Value::Null);
                 let chars = text_len(out);
                 HookInput {
                     output_chars: chars,
+                    subagent_id: out.get("agentId").and_then(Value::as_str).filter(|_| out.get("totalTokens").and_then(Value::as_u64).is_some()).map(String::from),
                     transcript: v.get("transcript_path").and_then(Value::as_str).map(String::from),
                 }
             }
@@ -106,7 +109,7 @@ mod tests {
     fn claude_round_trip() {
         let v = json!({"tool_response": "abcd", "transcript_path": "/t.jsonl"});
         let i = Agent::Claude.parse(&v);
-        assert_eq!(i, HookInput { output_chars: 4, transcript: Some("/t.jsonl".into()) });
+        assert_eq!(i, HookInput { output_chars: 4, subagent_id: None, transcript: Some("/t.jsonl".into()) });
         assert_eq!(Agent::Claude.render("n")["hookSpecificOutput"]["additionalContext"], "n");
         assert_eq!(Agent::Claude.parse(&Value::Null), HookInput::default());
         assert_eq!(Agent::from_name("nope"), None);
