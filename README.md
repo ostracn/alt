@@ -2,13 +2,37 @@
 
 Allocation & Limit Tracker.
 
-ALT adds a short usage note to an AI coding agent's tool results: context size, output size, usage windows and when the limit will be reached. It is meant to work with any AI coding agent that has a post-tool hook, and it computes everything itself, with no external services.
+ALT adds a short usage note to an AI coding agent's tool results: context size, output size, token use in the 5-hour and 7-day windows, when the limit will be reached, and when the window resets. It works from the agent's own session logs. It needs no other service and has one dependency, serde_json.
 
 alt is an independent community tool. It is not affiliated with or endorsed by Anthropic or any other agent vendor. Product names belong to their owners.
 
-## Status
+## Install
 
-Early development. The implementation lands in follow-up pull requests.
+    cargo install --path .
+    alt init --agent claude
+
+alt init adds a PostToolUse hook to the agent's settings file and keeps your other settings. Run it twice and nothing changes.
+
+## What the note shows
+
+    [alt] ctx 18293 tok | this output ~22 tok | 5h 1.2M (62%) | limit ~02:30Z | reset 06:01Z
+
+- ctx: exact context size from the last usage entry in the transcript.
+- ~ figures: estimates at about 4 characters per token.
+- 5h, 7d: tokens used in the window, summed from the session logs.
+- reset: the first request in the window plus 5 hours.
+- Percentages and the limit forecast need a budget, because the plan's real limit is not in any local file. Set ALT_BUDGET_5H and ALT_BUDGET_7D (tokens). The 7-day figure is shown only when ALT_BUDGET_7D is set.
+- Times are UTC.
+- Speed: logs are read incrementally into a cache in the temp directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
+
+## Agents
+
+| Agent | Status |
+| --- | --- |
+| Claude Code | supported |
+| others | planned, one adapter each in src/agent.rs |
+
+An agent needs a post-tool hook that can add text to a tool result.
 
 ## License
 

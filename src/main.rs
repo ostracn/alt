@@ -1,0 +1,177 @@
+mod agent;
+mod timeutil;
+mod usage;
+
+use agent::Agent;
+use serde_json::{json, Value};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
+}
+
+fn env_u64(k: &str) -> Option<u64> {
+    std::env::var(k).ok().and_then(|v| v.trim().parse().ok())
+}
+
+/// Context size from the last usage entry near the end of the transcript.
+fn context_tokens(path: &str) -> Option<u64> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(512 * 1024))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    String::from_utf8_lossy(&buf).lines().rev().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let u = v.get("message")?.get("usage")?;
+        let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Some(g("input_tokens") + g("cache_read_input_tokens") + g("cache_creation_input_tokens"))
+    })
+}
+
+fn claude_logs() -> Option<PathBuf> {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| home().map(|h| h.join(".claude")))?;
+    Some(base.join("projects"))
+}
+
+fn build_note(agent: Agent, v: &Value) -> String {
+    let input = agent.parse(v);
+    let ctx = input.transcript.as_deref().and_then(context_tokens).map_or("?".to_string(), |c| c.to_string());
+    let mut note = format!("[alt] ctx {ctx} tok | this output ~{} tok", input.output_chars.div_ceil(4));
+    let (b5, b7) = (env_u64("ALT_BUDGET_5H"), env_u64("ALT_BUDGET_7D"));
+    if let Some(root) = claude_logs() {
+        let now = timeutil::now();
+        let cache_path = std::env::var_os("ALT_CACHE").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("alt-cache.json"));
+        let mut cache = usage::Cache::load(&cache_path);
+        // Walking thousands of log files costs hundreds of ms, so rescan at most every ALT_SCAN_SECS.
+        let every = env_u64("ALT_SCAN_SECS").unwrap_or(30) as f64;
+        if now - cache.scanned_at >= every {
+            cache.scan(&root, now - usage::D7);
+            cache.scanned_at = now;
+            cache.save(&cache_path);
+        }
+        let s = usage::summarize(&cache.entries(), now, b5, b7);
+        note.push_str(" | ");
+        note.push_str(&usage::render(&s, b7.is_some()));
+    }
+    note
+}
+
+/// Never fails the tool call: bad input still prints valid JSON and exits 0.
+fn hook(agent: Agent) -> i32 {
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+    println!("{}", agent.render(&build_note(agent, &v)));
+    0
+}
+
+/// Register the hook in an agent's settings file (idempotent, keeps other settings).
+fn init(agent: Agent, path: &str) -> i32 {
+    let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "alt".into());
+    let cmd = format!("{exe} hook claude");
+    let mut root: Value = match std::fs::read_to_string(path) {
+        Ok(t) => match serde_json::from_str(&t) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{path} is not valid JSON, leaving it unchanged: {e}");
+                return 1;
+            }
+        },
+        Err(_) => json!({}),
+    };
+    let _ = agent;
+    let mut arr = root["hooks"]["PostToolUse"].as_array().cloned().unwrap_or_default();
+    let present = arr.iter().any(|e| e.to_string().contains("alt") && e.to_string().contains("hook claude"));
+    if !present {
+        arr.push(json!({"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}));
+    }
+    root["hooks"]["PostToolUse"] = Value::Array(arr);
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match std::fs::write(path, serde_json::to_string_pretty(&root).unwrap_or_default()) {
+        Ok(_) => {
+            println!("{} {path}", if present { "already registered in" } else { "registered in" });
+            0
+        }
+        Err(e) => {
+            eprintln!("write failed: {e}");
+            1
+        }
+    }
+}
+
+const USAGE: &str = "usage: alt hook <agent> | alt init [--agent <agent>] [settings.json]   (agents: claude)";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let code = match a.as_slice() {
+        ["hook", name] => match Agent::from_name(name) {
+            Some(ag) => hook(ag),
+            None => {
+                eprintln!("{USAGE}");
+                2
+            }
+        },
+        ["init", rest @ ..] => {
+            let (name, path) = match rest {
+                ["--agent", n, p] => (*n, Some(*p)),
+                ["--agent", n] => (*n, None),
+                [p] => ("claude", Some(*p)),
+                [] => ("claude", None),
+                _ => ("", None),
+            };
+            match (Agent::from_name(name), path.map(String::from).or_else(|| home().map(|h| h.join(".claude/settings.json").display().to_string()))) {
+                (Some(ag), Some(p)) => init(ag, &p),
+                _ => {
+                    eprintln!("{USAGE}");
+                    2
+                }
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_uses_last_usage_entry() {
+        let p = std::env::temp_dir().join("alt-test-transcript.jsonl");
+        std::fs::write(
+            &p,
+            concat!(
+                r#"{"message":{"usage":{"input_tokens":1,"cache_read_input_tokens":2}}}"#, "\n",
+                r#"{"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":5}}}"#, "\n",
+                r#"{"type":"user"}"#, "\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(context_tokens(p.to_str().unwrap()), Some(35));
+        assert_eq!(context_tokens("/no/such/file"), None);
+    }
+
+    #[test]
+    fn init_is_idempotent_and_keeps_settings() {
+        let p = std::env::temp_dir().join("alt-test-settings.json");
+        std::fs::write(&p, r#"{"theme":"dark","hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[]}]}}"#).unwrap();
+        let path = p.to_str().unwrap();
+        assert_eq!(init(Agent::Claude, path), 0);
+        assert_eq!(init(Agent::Claude, path), 0);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["PostToolUse"].as_array().unwrap().len(), 2);
+        std::fs::write(&p, "{bad").unwrap();
+        assert_eq!(init(Agent::Claude, path), 1);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{bad");
+    }
+}

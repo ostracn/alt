@@ -1,0 +1,11 @@
+# ALT
+
+After each tool call a line like the one below is added to your context:
+
+    [alt] ctx 18293 tok | this output ~22 tok | 5h 1.2M (62%) | limit ~02:30Z | reset 06:01Z
+
+- ctx is the exact context size. Figures marked with ~ are estimates (about 4 characters per token).
+- 5h and 7d are tokens used in those windows. A percentage and the limit forecast appear only when a budget is set (ALT_BUDGET_5H, ALT_BUDGET_7D, in tokens).
+- A tool output stays in context and is re-read on every later turn, so its real cost is its size times the turns left.
+- When an output is large (roughly over 5k tokens), re-run with a range, filter or narrower query instead of reading it whole.
+- Do not repeat the line back to the user unless asked.
