@@ -1678,3 +1678,71 @@ mod pr12d {
         }
     }
 }
+
+
+
+/// Inspector tests for pr12e.
+mod pr12e {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Output, Stdio};
+
+    fn run(args: &[&str], envs: &[(&str, &str)], remove: &[&str]) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_alt"));
+        c.args(args)
+            .env_remove("ALT_BUDGET_5H")
+            .env_remove("ALT_BUDGET_7D")
+            .env_remove("ALT_FIELDS")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env("ALT_NO_LOG", "1");
+        for k in remove {
+            c.env_remove(k);
+        }
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let mut ch = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        ch.stdin.take().unwrap().write_all(b"").unwrap();
+        ch.wait_with_output().unwrap()
+    }
+
+    fn doc(name: &str) -> String {
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap()
+    }
+
+    #[test]
+    fn inspector_pr12e_gain_without_a_log_dir_says_why_it_failed() {
+        let d = std::env::temp_dir().join("alt-insp12e-nohome");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let o = run(&["gain"], &[("XDG_CACHE_HOME", &d.to_string_lossy()), ("LOCALAPPDATA", &d.to_string_lossy())], &["CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"]);
+        assert_ne!(o.status.code(), Some(0), "stdout: {}", String::from_utf8_lossy(&o.stdout));
+        assert!(
+            !o.stderr.is_empty(),
+            "alt gain exits {:?} with no output at all when no Claude config dir can be found; alt meter names the problem in the same case",
+            o.status.code()
+        );
+    }
+
+    #[test]
+    fn inspector_pr12e_readme_agents_table_lists_the_meter_for_claude_code() {
+        let readme = doc("README.md");
+        let row = readme.lines().find(|l| l.starts_with("| Claude Code |")).expect("README Agents table row for Claude Code");
+        assert!(
+            row.to_lowercase().contains("meter"),
+            "the session meter is on by default and only Claude Code has it, but the Agents table does not list it: {row:?}"
+        );
+    }
+
+    #[test]
+    fn inspector_pr12e_meter_has_no_field_that_nothing_reads() {
+        let src = doc("src/usage.rs");
+        let main = doc("src/main.rs");
+        let gain = doc("src/gain.rs");
+        let read_elsewhere = main.contains(".context") || gain.contains(".context");
+        assert!(
+            !src.contains("pub context: u64") || read_elsewhere,
+            "usage::Meter::context is assigned in session_meter but no caller reads it; peak already carries what gain needs"
+        );
+    }
+}
