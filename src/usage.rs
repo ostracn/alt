@@ -264,6 +264,101 @@ pub fn last_turn_spend(path: &Path) -> Option<u64> {
     Some(total)
 }
 
+/// A session's running totals, as the session meter shows them.
+#[derive(Debug, Default, PartialEq)]
+pub struct Meter {
+    pub turn: u64,
+    pub context: u64,
+    /// All input tokens, cached reads and cache writes included.
+    pub input: u64,
+    pub cached: u64,
+    pub written: u64,
+    pub output: u64,
+    pub first_ts: Option<f64>,
+    pub last_ts: Option<f64>,
+    /// Largest context any request had.
+    pub peak: u64,
+}
+
+/// Totals over one transcript: a turn is one model response (largest usage per message id).
+pub fn session_meter(path: &Path) -> Option<Meter> {
+    let text = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
+    let mut per: HashMap<String, [u64; 4]> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut m = Meter::default();
+    for (i, line) in text.lines().enumerate() {
+        if m.first_ts.is_none() {
+            if let Some(ts) = line.find("\"timestamp\"").and_then(|_| serde_json::from_str::<Value>(line).ok()).and_then(|v| v.get("timestamp").and_then(Value::as_str).and_then(crate::timeutil::parse_iso)) {
+                m.first_ts = Some(ts);
+            }
+        }
+        if !line.contains("\"usage\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if v.get("isSidechain").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let Some(u) = v.pointer("/message/usage") else { continue };
+        let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let (fresh, read, write, out) = (g("input_tokens"), g("cache_read_input_tokens"), g("cache_creation_input_tokens"), g("output_tokens"));
+        if fresh.saturating_add(read).saturating_add(write).saturating_add(out) == 0 {
+            continue;
+        }
+        let id = v.pointer("/message/id").and_then(Value::as_str).map_or_else(|| format!("line{i}"), String::from);
+        if !per.contains_key(&id) {
+            order.push(id.clone());
+        }
+        let e = per.entry(id).or_insert([0; 4]);
+        for (slot, val) in e.iter_mut().zip([fresh, read, write, out]) {
+            *slot = (*slot).max(val);
+        }
+        let ctx = fresh.saturating_add(read).saturating_add(write);
+        if ctx > 0 {
+            m.context = ctx;
+            m.peak = m.peak.max(m.context);
+        }
+        if let Some(ts) = v.get("timestamp").and_then(Value::as_str).and_then(crate::timeutil::parse_iso) {
+            m.last_ts = Some(ts);
+        }
+    }
+    if order.is_empty() {
+        return None;
+    }
+    m.turn = order.len() as u64;
+    for e in per.values() {
+        m.input = m.input.saturating_add(e[0].saturating_add(e[1]).saturating_add(e[2]));
+        m.cached = m.cached.saturating_add(e[1]);
+        m.written = m.written.saturating_add(e[2]);
+        m.output = m.output.saturating_add(e[3]);
+    }
+    Some(m)
+}
+
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Session totals as one segment: turn, tokens in (cached share) and out, cost, minutes elapsed.
+/// `price` is USD per million tokens as (input, cached read, cache write, output).
+pub fn meter_segment(m: &Meter, now: f64, price: Option<[f64; 4]>) -> String {
+    let cost = price.map_or(String::new(), |p| {
+        let plain = m.input.saturating_sub(m.cached).saturating_sub(m.written) as f64;
+        let usd = (plain * p[0] + m.cached as f64 * p[1] + m.written as f64 * p[2] + m.output as f64 * p[3]) / 1e6;
+        format!(" | ${usd:.2}")
+    });
+    let min = m.first_ts.map_or(0.0, |t| ((now - t) / 60.0).max(0.0));
+    format!("turn {} | total in {} (cached {}) out {}{} | {:.1} min elapsed", m.turn, thousands(m.input), thousands(m.cached), thousands(m.output), cost, min)
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Summary {
     pub used5: u64,

@@ -1,4 +1,5 @@
 mod agent;
+mod gain;
 mod timeutil;
 mod usage;
 
@@ -65,7 +66,7 @@ fn context_tokens(path: &str) -> Option<Ctx> {
 
 /// Cache location: the user's own cache directory, never the shared temp dir. One file per log
 /// root, so two Claude config dirs (work, personal) never mix their usage.
-fn default_cache(root: &std::path::Path) -> PathBuf {
+fn data_dir() -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
@@ -73,6 +74,11 @@ fn default_cache(root: &std::path::Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("alt");
     let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn default_cache(root: &std::path::Path) -> PathBuf {
+    let dir = data_dir();
     let h = root.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     dir.join(format!("alt-cache-{h:016x}.json"))
 }
@@ -90,23 +96,43 @@ fn claude_logs() -> Option<PathBuf> {
     Some(base.join("projects"))
 }
 
-/// `prompt` is true when the note goes out on a user prompt rather than after a tool call.
-fn build_note(agent: Agent, v: &Value, prompt: bool) -> String {
+/// Log whose context the hook should read: inside a subagent that is the subagent's own log.
+fn context_path(input: &agent::HookInput) -> Option<PathBuf> {
+    match (input.agent_id.as_deref(), input.transcript.as_deref()) {
+        (Some(id), Some(t)) => {
+            let sub = std::path::Path::new(t).with_extension("").join("subagents").join(format!("agent-{id}.jsonl"));
+            Some(if sub.is_file() { sub } else { PathBuf::from(t) })
+        }
+        (None, Some(t)) => Some(PathBuf::from(t)),
+        _ => None,
+    }
+}
+
+/// Session totals as one segment: turn, tokens in (with the cached share) and out, cost, minutes elapsed.
+/// The price is not in any log, so the cost shows only when ALT_PRICE is set ("in,cached,write,out", USD per million).
+fn meter_segment(m: &usage::Meter) -> String {
+    let price = std::env::var("ALT_PRICE").ok().and_then(|s| {
+        let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        <[f64; 4]>::try_from(v).ok()
+    });
+    usage::meter_segment(m, timeutil::now(), price)
+}
+
+/// The note's text. `prompt` is true when it goes out on a user prompt rather than after a tool call.
+/// `bare` drops the per-event output size (used by `alt meter`, which is not tied to an event).
+fn build_note(agent: Agent, v: &Value, prompt: bool, bare: bool) -> String {
     let input = agent.parse(v);
     let mut parts: Vec<String> = Vec::new();
-    if agent == Agent::Claude && (field_on("ctx") || field_on("cache")) {
+    if agent == Agent::Claude && (field_on("ctx") || field_on("cache") || field_on("meter")) {
         // Inside a subagent the hook still names the main transcript; the subagent's own log is beside it.
-        let path = match (input.agent_id.as_deref(), input.transcript.as_deref()) {
-            (Some(id), Some(t)) => {
-                let sub = std::path::Path::new(t).with_extension("").join("subagents").join(format!("agent-{id}.jsonl"));
-                if sub.is_file() { Some(sub.to_string_lossy().into_owned()) } else { Some(t.to_string()) }
-            }
-            (None, Some(t)) => Some(t.to_string()),
-            _ => None,
-        };
-        let c = path.as_deref().and_then(context_tokens);
+        let path = context_path(&input);
+        let c = path.as_deref().and_then(|p| context_tokens(&p.to_string_lossy()));
         if field_on("ctx") {
-            parts.push(format!("ctx {} tok", c.as_ref().map_or("?".to_string(), |c| c.tokens.to_string())));
+            let tok = c.as_ref().map_or("?".to_string(), |c| c.tokens.to_string());
+            match env_u64("ALT_CONTEXT_WINDOW") {
+                Some(w) => parts.push(format!("ctx {tok} / {w} tok")),
+                None => parts.push(format!("ctx {tok} tok")),
+            }
         }
         // Warm while the last request is younger than the cache lifetime; an unknown or future age says nothing.
         if let (true, Some(Ctx { ts: Some(ts), ttl, .. })) = (field_on("cache"), c.as_ref()) {
@@ -115,13 +141,16 @@ fn build_note(agent: Agent, v: &Value, prompt: bool) -> String {
                 parts.push(if age <= *ttl { "cache warm" } else { "cache cold" }.to_string());
             }
         }
+        if let (true, Some(m)) = (field_on("meter"), path.as_deref().and_then(usage::session_meter)) {
+            parts.push(meter_segment(&m));
+        }
     }
     if field_on("out") && prompt {
         let spent = input.transcript.as_deref().and_then(|t| usage::last_turn_spend(std::path::Path::new(t)));
         if let Some(t) = spent {
             parts.push(format!("last turn spent {} tok", usage::fmt_tok(t)));
         }
-    } else if field_on("out") {
+    } else if field_on("out") && !bare {
         // The subagent's own log is <session>/subagents/agent-<id>.jsonl beside the main transcript.
         let spend = input.subagent_id.as_deref().zip(input.transcript.as_deref()).and_then(|(id, t)| {
             let t = std::path::Path::new(t);
@@ -163,7 +192,12 @@ fn hook(agent: Agent, prompt: bool) -> i32 {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
-    let note = build_note(agent, &v, prompt);
+    let note = build_note(agent, &v, prompt, false);
+    if !note.is_empty() {
+        if let Some(t) = agent.parse(&v).transcript.as_deref().and_then(|t| std::path::Path::new(t).file_stem()) {
+            gain::record(&data_dir(), &t.to_string_lossy(), if prompt { "prompt" } else { "tool" }, note.chars().count());
+        }
+    }
     let event = if prompt { agent.prompt_event().unwrap_or(agent.event()) } else { agent.event() };
     if note.is_empty() {
         println!("{{}}");
@@ -306,17 +340,67 @@ fn install_instructions(agent: Agent, settings: &std::path::Path) {
     }
 }
 
-const USAGE: &str = "usage: alt hook <agent> [--prompt] | alt init [--agent <agent>] [--mode tool|prompt] [settings.json]   (agents: claude, gemini)";
+/// The session meter for the given log, else for this shell's own session (Claude Code exports its id),
+/// else for the newest log of this directory's Claude project.
+fn meter_command(path: Option<&str>) -> Option<String> {
+    let file = match path {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let cwd = std::env::current_dir().ok()?.to_string_lossy().into_owned();
+            // The shell the model starts inherits the session id and config directory, which name the log exactly.
+            if let (Some(id), Some(root)) = (std::env::var("CLAUDE_CODE_SESSION_ID").ok().filter(|i| !i.is_empty() && !i.contains(['/', '\\'])), claude_logs()) {
+                let exact = std::fs::read_dir(&root).ok()?.flatten().map(|e| e.path().join(format!("{id}.jsonl"))).find(|p| p.is_file());
+                if let Some(p) = exact {
+                    return build_meter(&p);
+                }
+            }
+            let root = claude_logs()?;
+            let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let newest = |dir: PathBuf| {
+                std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl")).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+            };
+            newest(root.join(slug)).or_else(|| std::fs::read_dir(&root).ok()?.flatten().filter_map(|e| newest(e.path())).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()))?
+        }
+    };
+    build_meter(&file)
+}
+
+fn build_meter(file: &std::path::Path) -> Option<String> {
+    let note = build_note(Agent::Claude, &json!({"transcript_path": file.to_string_lossy()}), false, true);
+    if note.is_empty() { None } else { Some(note) }
+}
+
+const USAGE: &str = "usage: alt hook <agent> [--prompt] | alt gain [--days N] | alt meter [log.jsonl] | alt init [--agent <agent>] [--mode tool|prompt] [settings.json]   (agents: claude, gemini)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let code = match a.as_slice() {
-        ["hook", name, rest @ ..] if rest.is_empty() || rest == ["--prompt"] => match Agent::from_name(name) {
+        ["hook", name, rest @ ..] if rest.iter().all(|f| *f == "--prompt") => match Agent::from_name(name) {
             Some(ag) => hook(ag, !rest.is_empty()),
             None => {
                 eprintln!("{USAGE}");
                 2
+            }
+        },
+        ["gain"] | ["gain", "--days", _] => {
+            let days = a.get(2).and_then(|d| d.parse().ok()).or_else(|| env_u64("ALT_GAIN_DAYS")).unwrap_or(30);
+            match claude_logs() {
+                Some(root) => {
+                    print!("{}", gain::report(&data_dir(), &root, timeutil::now(), days));
+                    0
+                }
+                None => 2,
+            }
+        }
+        ["meter"] | ["meter", _] => match meter_command(a.get(1).copied()) {
+            Some(line) => {
+                println!("{line}");
+                0
+            }
+            None => {
+                eprintln!("alt meter: no session log found (pass its .jsonl path)");
+                1
             }
         },
         ["init", rest0 @ ..] => {

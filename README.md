@@ -37,6 +37,30 @@ By default the note follows every tool call. `alt init --mode prompt` moves it t
 
 The model receives it as a separate "UserPromptSubmit hook additional context" block beside your message, not inside it and not inside any tool result. Claude Code passes hook context to the model only, but whether your own terminal also shows it depends on the version and on verbose or transcript mode.
 
+## Session meter
+
+The note carries a session meter in every mode: turn number, total input with its cached share, output, cost and minutes elapsed. Modes only decide where the note goes (after each tool call, or on each user prompt).
+
+    [alt] ctx 57507 / 60000 tok | cache warm | this output ~22 tok | turn 6 | total in 247,275 (cached 216,624) out 9,334 | $1.20 | 4.2 min elapsed | 5h 1.2M | reset 06:01Z
+
+A turn is one model response in the session transcript. Totals are the session's own (a subagent's hooks read the subagent's log). The context window and the price are not in any local log, so they are optional: `ALT_CONTEXT_WINDOW` (tokens) adds "/ N" to ctx, and `ALT_PRICE="in,cached,write,out"` (USD per million tokens) adds the cost. Without them those parts are left out rather than guessed. `meter` is a field name for `ALT_FIELDS`.
+
+The model can also ask for the meter whenever it likes: `alt meter` prints it for the newest log of the current project (or for a log path you give).
+
+## Gain
+
+`alt gain [--days N]` reports whether sessions that carried alt's notes ran differently from those that did not. alt logs each note it sends (session, mode, size, in `alt/alt-emissions.jsonl` in your cache directory; `ALT_NO_LOG=1` stops that). It then measures every Claude session log in the window and compares, by median, sessions with notes against sessions without them that began after the first note: turns, peak context, tokens per session and per turn. It also reports how many tokens the notes themselves added.
+
+    alt gain, last 30 days (medians)
+    notes sent: 214, about 9.1k tok in total (42 tok each)
+    sessions of 3+ turns: 12 with alt, 31 without (since the first note)
+
+                        with alt   without   change
+    peak context             58k       75k     -23%
+
+Sessions differ in task, so this is a comparison and not proof of cause; the report says how many sessions each side has.
+
+
 ## Agents
 
 | Agent | Status |
