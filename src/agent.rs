@@ -94,13 +94,17 @@ impl Agent {
         }
     }
 
-    /// Wrap the note in the agent's hook output format.
-    pub fn render(self, note: &str) -> Value {
+    /// Event that fires when the user submits a prompt, if the agent has one wired up.
+    pub fn prompt_event(self) -> Option<&'static str> {
         match self {
-            Agent::Claude | Agent::Gemini => {
-                json!({"hookSpecificOutput": {"hookEventName": self.event(), "additionalContext": note}})
-            }
+            Agent::Claude => Some("UserPromptSubmit"),
+            Agent::Gemini => None,
         }
+    }
+
+    /// Wrap the note in the hook output format for the given event.
+    pub fn render_for(self, event: &str, note: &str) -> Value {
+        json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}})
     }
 }
 
@@ -113,7 +117,7 @@ mod tests {
         let v = json!({"tool_response": "abcd", "transcript_path": "/t.jsonl"});
         let i = Agent::Claude.parse(&v);
         assert_eq!(i, HookInput { output_chars: 4, subagent_id: None, agent_id: None, transcript: Some("/t.jsonl".into()) });
-        assert_eq!(Agent::Claude.render("n")["hookSpecificOutput"]["additionalContext"], "n");
+        assert_eq!(Agent::Claude.render_for("PostToolUse", "n")["hookSpecificOutput"]["additionalContext"], "n");
         assert_eq!(Agent::Claude.parse(&Value::Null), HookInput::default());
         assert_eq!(Agent::from_name("nope"), None);
     }
@@ -122,7 +126,7 @@ mod tests {
     fn gemini_reads_llm_content_and_names_its_event() {
         let v = json!({"tool_response": {"llmContent": "abcdefgh", "returnDisplay": "x".repeat(100)}});
         assert_eq!(Agent::Gemini.parse(&v).output_chars, 8);
-        let out = Agent::Gemini.render("n");
+        let out = Agent::Gemini.render_for("AfterTool", "n");
         assert_eq!(out["hookSpecificOutput"]["hookEventName"], "AfterTool");
         assert_eq!(Agent::Gemini.parse(&json!({"tool_response": "abcd"})).output_chars, 4);
         assert_eq!(Agent::from_name("gemini"), Some(Agent::Gemini));

@@ -90,7 +90,8 @@ fn claude_logs() -> Option<PathBuf> {
     Some(base.join("projects"))
 }
 
-fn build_note(agent: Agent, v: &Value) -> String {
+/// `prompt` is true when the note goes out on a user prompt rather than after a tool call.
+fn build_note(agent: Agent, v: &Value, prompt: bool) -> String {
     let input = agent.parse(v);
     let mut parts: Vec<String> = Vec::new();
     if agent == Agent::Claude && (field_on("ctx") || field_on("cache")) {
@@ -115,7 +116,12 @@ fn build_note(agent: Agent, v: &Value) -> String {
             }
         }
     }
-    if field_on("out") {
+    if field_on("out") && prompt {
+        let spent = input.transcript.as_deref().and_then(|t| usage::last_turn_spend(std::path::Path::new(t)));
+        if let Some(t) = spent {
+            parts.push(format!("last turn spent {} tok", usage::fmt_tok(t)));
+        }
+    } else if field_on("out") {
         // The subagent's own log is <session>/subagents/agent-<id>.jsonl beside the main transcript.
         let spend = input.subagent_id.as_deref().zip(input.transcript.as_deref()).and_then(|(id, t)| {
             let t = std::path::Path::new(t);
@@ -153,24 +159,43 @@ fn build_note(agent: Agent, v: &Value) -> String {
 }
 
 /// Never fails the tool call: bad input still prints valid JSON and exits 0.
-fn hook(agent: Agent) -> i32 {
+fn hook(agent: Agent, prompt: bool) -> i32 {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
-    let note = build_note(agent, &v);
+    let note = build_note(agent, &v, prompt);
+    let event = if prompt { agent.prompt_event().unwrap_or(agent.event()) } else { agent.event() };
     if note.is_empty() {
         println!("{{}}");
     } else {
-        println!("{}", agent.render(&note));
+        println!("{}", agent.render_for(event, &note));
     }
     0
 }
 
 /// Register the hook in an agent's settings file. Idempotent, repairs a stale path, keeps other
 /// settings, and refuses (exit 1, file untouched) anything it cannot read as the expected shape.
-fn init(agent: Agent, path: &str) -> i32 {
+/// True when the command is alt itself ("<path>/alt[.exe] hook <agent> ..."), not a tool whose path merely contains "alt".
+fn is_alt_hook(c: &str, sub: &str) -> bool {
+    let Some(i) = c.find(&format!(" {sub}")) else { return false };
+    let before = c[..i].trim_end();
+    // The program is the last word, or the last quoted string when the path has spaces.
+    let prog = match before.chars().last() {
+        Some(q @ ('"' | '\'')) => before[..before.len() - 1].rsplit(q).next().unwrap_or(""),
+        _ => before.rsplit(char::is_whitespace).next().unwrap_or(""),
+    };
+    let stem = prog.rsplit(['/', '\\']).next().unwrap_or("");
+    let own = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()));
+    stem.strip_suffix(".exe").unwrap_or(stem) == "alt" || own.is_some_and(|o| stem.strip_suffix(".exe").unwrap_or(stem) == o)
+}
+
+fn init(agent: Agent, path: &str, prompt: bool) -> i32 {
     let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "alt".into());
-    let cmd = format!("\"{exe}\" hook {}", agent.name());
+    let Some(event) = (if prompt { agent.prompt_event() } else { Some(agent.event()) }) else {
+        eprintln!("{} has no prompt hook yet", agent.name());
+        return 2;
+    };
+    let cmd = format!("\"{exe}\" hook {}{}", agent.name(), if prompt { " --prompt" } else { "" });
     let mut root: Value = match std::fs::read_to_string(path) {
         Ok(t) => match serde_json::from_str(&t) {
             Ok(v) => v,
@@ -191,14 +216,40 @@ fn init(agent: Agent, path: &str) -> i32 {
     };
     let Some(obj) = root.as_object_mut() else { return wrong("top level is not an object") };
     let Some(hooks) = obj.entry("hooks").or_insert_with(|| json!({})).as_object_mut() else { return wrong("hooks is not an object") };
-    let Some(arr) = hooks.entry(agent.event()).or_insert_with(|| json!([])).as_array_mut() else {
+    if hooks.entry(event).or_insert_with(|| json!([])).as_array_mut().is_none() {
         return wrong("the hook list is not an array");
     };
     let (mut found, mut changed) = (false, false);
+    // The two modes are exclusive: drop alt's hook from the other event.
+    let other = if prompt { Some(agent.event()) } else { agent.prompt_event() };
+    let cmd_other = format!("hook {}", agent.name());
+    if let Some(oe) = other {
+        if let Some(oa) = hooks.get_mut(oe).and_then(Value::as_array_mut) {
+            let mut emptied: Vec<bool> = Vec::new();
+            for e in oa.iter_mut() {
+                if let Some(hs) = e.get_mut("hooks").and_then(Value::as_array_mut) {
+                    let n = hs.len();
+                    hs.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| is_alt_hook(c, &cmd_other)));
+                    if hs.len() != n {
+                        changed = true;
+                        emptied.push(hs.is_empty());
+                        continue;
+                    }
+                }
+                emptied.push(false);
+            }
+            let mut it = emptied.into_iter();
+            oa.retain(|_| !it.next().unwrap_or(false));
+        }
+        if hooks.get(oe).and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            hooks.remove(oe);
+        }
+    }
+    let Some(arr) = hooks.get_mut(event).and_then(Value::as_array_mut) else { return wrong("the hook list is not an array") };
     for e in arr.iter_mut() {
         for h in e.get_mut("hooks").and_then(Value::as_array_mut).into_iter().flatten() {
             let old = h.get("command").and_then(Value::as_str).map(String::from);
-            if let Some(c) = old.filter(|c| c.contains("alt") && c.contains(&format!("hook {}", agent.name()))) {
+            if let Some(c) = old.filter(|c| is_alt_hook(c, &cmd_other)) {
                 found = true;
                 if c != cmd {
                     h["command"] = json!(cmd);
@@ -255,20 +306,29 @@ fn install_instructions(agent: Agent, settings: &std::path::Path) {
     }
 }
 
-const USAGE: &str = "usage: alt hook <agent> | alt init [--agent <agent>] [settings.json]   (agents: claude, gemini)";
+const USAGE: &str = "usage: alt hook <agent> [--prompt] | alt init [--agent <agent>] [--mode tool|prompt] [settings.json]   (agents: claude, gemini)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let code = match a.as_slice() {
-        ["hook", name] => match Agent::from_name(name) {
-            Some(ag) => hook(ag),
+        ["hook", name, rest @ ..] if rest.is_empty() || rest == ["--prompt"] => match Agent::from_name(name) {
+            Some(ag) => hook(ag, !rest.is_empty()),
             None => {
                 eprintln!("{USAGE}");
                 2
             }
         },
-        ["init", rest @ ..] => {
+        ["init", rest0 @ ..] => {
+            let prompt = rest0.windows(2).any(|w| w == ["--mode", "prompt"]);
+            let bad_mode = rest0.contains(&"--mode") && !prompt && !rest0.windows(2).any(|w| w == ["--mode", "tool"]);
+            let rest_v: Vec<&str> = if rest0.contains(&"--mode") {
+                let i = rest0.iter().position(|x| *x == "--mode").unwrap_or(0);
+                rest0.iter().enumerate().filter(|(j, _)| *j != i && *j != i + 1).map(|(_, x)| *x).collect()
+            } else {
+                rest0.to_vec()
+            };
+            let rest = rest_v.as_slice();
             let (name, path) = match rest {
                 ["--agent", n, p] => (*n, Some(*p)),
                 ["--agent", n] => (*n, None),
@@ -278,7 +338,7 @@ fn main() {
                 _ => ("", None),
             };
             match (Agent::from_name(name), path.map(String::from).or_else(|| home().and_then(|h| Agent::from_name(name).map(|a| a.settings_path(&h).display().to_string())))) {
-                (Some(ag), Some(p)) => init(ag, &p),
+                (Some(ag), Some(p)) if !bad_mode => init(ag, &p, prompt),
                 _ => {
                     eprintln!("{USAGE}");
                     2
@@ -318,13 +378,13 @@ mod tests {
         let p = std::env::temp_dir().join("alt-test-settings.json");
         std::fs::write(&p, r#"{"theme":"dark","hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[]}]}}"#).unwrap();
         let path = p.to_str().unwrap();
-        assert_eq!(init(Agent::Claude, path), 0);
-        assert_eq!(init(Agent::Claude, path), 0);
+        assert_eq!(init(Agent::Claude, path, false), 0);
+        assert_eq!(init(Agent::Claude, path, false), 0);
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["theme"], "dark");
         assert_eq!(v["hooks"]["PostToolUse"].as_array().unwrap().len(), 2);
         std::fs::write(&p, "{bad").unwrap();
-        assert_eq!(init(Agent::Claude, path), 1);
+        assert_eq!(init(Agent::Claude, path, false), 1);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "{bad");
     }
 }
