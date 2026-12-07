@@ -73,3 +73,24 @@ fn main() {
     };
     std::process::exit(code);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimate_rounds_up_by_four_chars() {
+        assert_eq!(est_tokens(&json!("abcde")), 2);
+        assert_eq!(est_tokens(&json!("")), 0);
+    }
+
+    #[test]
+    fn context_uses_last_usage_entry() {
+        let p = std::env::temp_dir().join("alt-test-transcript.jsonl");
+        std::fs::write(&p, concat!(
+            r#"{"message":{"usage":{"input_tokens":1,"cache_read_input_tokens":2}}}"#, "\n",
+            r#"{"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":5}}}"#, "\n",
+            r#"{"type":"user"}"#, "\n")).unwrap();
+        assert_eq!(context_tokens(p.to_str().unwrap()), Some(35));
+    }
+}
