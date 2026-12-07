@@ -85,10 +85,14 @@ pub fn report(dir: &Path, root: &Path, now: f64, days: u64) -> String {
     let all = sessions(root, since);
     let mut notes: HashMap<String, (u64, u64)> = HashMap::new();
     let mut start = f64::MAX;
+    let mut seen = 0u64;
     if let Ok(text) = std::fs::read_to_string(log_path(dir)) {
         for l in text.lines() {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { continue };
             let (Some(id), Some(ts)) = (v.get("session").and_then(|x| x.as_str()), v.get("ts").and_then(|x| x.as_f64())) else { continue };
+            if ts >= since {
+                seen += 1;
+            }
             // Notes whose session log is gone (or never existed, as in tests) are not evidence of anything.
             if ts < since || !all.contains_key(id) {
                 continue;
@@ -98,6 +102,9 @@ pub fn report(dir: &Path, root: &Path, now: f64, days: u64) -> String {
             e.0 += 1;
             e.1 += v.get("chars").and_then(|x| x.as_u64()).unwrap_or(0);
         }
+    }
+    if notes.is_empty() && seen > 0 {
+        return format!("alt gain: {seen} notes in the last {days} days, but none match a session log under this config directory (set CLAUDE_CONFIG_DIR to the one you used).\n");
     }
     if notes.is_empty() {
         return format!("alt gain: no notes recorded in the last {days} days. Run a session with the hook installed first.\n");
