@@ -9,9 +9,9 @@ alt is an independent community tool. It is not affiliated with or endorsed by A
 ## Install
 
     cargo install --path .
-    alt init --agent claude
+    alt init --agent claude     # or: alt init --agent gemini
 
-alt init adds a PostToolUse hook to the agent's settings file and keeps your other settings. Run it twice and nothing changes.
+alt init adds the post-tool hook to the agent's settings file, writes ALT.md next to it and imports it from the agent's memory file (CLAUDE.md or GEMINI.md). It keeps your other settings. Run it twice and nothing changes. Pass a settings path to target another config dir, for example `alt init ~/.claude-work/settings.json`.
 
 ## What the note shows
 
@@ -23,13 +23,16 @@ alt init adds a PostToolUse hook to the agent's settings file and keeps your oth
 - reset: a window starts at its first request and lasts 5 hours; the next request after it ends starts a new one. Reset is the end of the window now running, and the 5h total counts only that window.
 - Percentages and the limit forecast need a budget, because the plan's real limit is not in any local file. Set ALT_BUDGET_5H and ALT_BUDGET_7D (tokens).
 - Times are UTC.
-- Speed: logs are read incrementally into a cache in the temp directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
+- Fields: ALT_FIELDS picks which parts appear, as a comma list of ctx,out,5h,7d,limit,reset. Unset means all. An empty value adds nothing.
+- Several Claude config dirs: set CLAUDE_CONFIG_DIR per session. Each dir gets its own cache file. Dirs that symlink their projects folder to one place share the same logs, so they show the same totals.
+- Speed: logs are read incrementally into a cache in your user cache directory (ALT_CACHE to move it). The log folder is rescanned at most every 30 seconds (ALT_SCAN_SECS); in between, a call reads only the cache, about 100 ms. The first call after install reads all 7 days of logs and can take seconds.
 
 ## Agents
 
 | Agent | Status |
 | --- | --- |
-| Claude Code | supported |
+| Claude Code | supported: context, output size, 5h and 7d usage, reset, forecast |
+| Gemini CLI | hook adapter (AfterTool): output size only. It has no usage-log reader yet, and the adapter is untested against a real Gemini CLI |
 | others | planned, one adapter each in src/agent.rs |
 
 An agent needs a post-tool hook that can add text to a tool result.

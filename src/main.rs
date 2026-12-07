@@ -38,8 +38,9 @@ fn context_tokens(path: &str) -> Option<u64> {
     None
 }
 
-/// Cache location: the user's own cache directory, never the shared temp dir.
-fn default_cache() -> PathBuf {
+/// Cache location: the user's own cache directory, never the shared temp dir. One file per log
+/// root, so two Claude config dirs (work, personal) never mix their usage.
+fn default_cache(root: &std::path::Path) -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
@@ -47,7 +48,16 @@ fn default_cache() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("alt");
     let _ = std::fs::create_dir_all(&dir);
-    dir.join("alt-cache.json")
+    let h = root.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    dir.join(format!("alt-cache-{h:016x}.json"))
+}
+
+/// Which note fields are on. ALT_FIELDS is a comma list of ctx,out,5h,7d,limit,reset (default: all).
+fn field_on(name: &str) -> bool {
+    match std::env::var("ALT_FIELDS") {
+        Ok(v) => v.split(',').any(|f| f.trim().eq_ignore_ascii_case(name)),
+        Err(_) => true,
+    }
 }
 
 fn claude_logs() -> Option<PathBuf> {
@@ -57,13 +67,21 @@ fn claude_logs() -> Option<PathBuf> {
 
 fn build_note(agent: Agent, v: &Value) -> String {
     let input = agent.parse(v);
-    let ctx = input.transcript.as_deref().and_then(context_tokens).map_or("?".to_string(), |c| c.to_string());
-    let mut note = format!("[alt] ctx {ctx} tok | this output ~{} tok", input.output_chars.div_ceil(4));
+    let mut parts: Vec<String> = Vec::new();
+    if field_on("ctx") && agent == Agent::Claude {
+        let ctx = input.transcript.as_deref().and_then(context_tokens).map_or("?".to_string(), |c| c.to_string());
+        parts.push(format!("ctx {ctx} tok"));
+    }
+    if field_on("out") {
+        parts.push(format!("this output ~{} tok", input.output_chars.div_ceil(4)));
+    }
     let (b5, b7) = (env_u64("ALT_BUDGET_5H"), env_u64("ALT_BUDGET_7D"));
-    if let Some(root) = claude_logs() {
+    // Usage windows come from the agent's own logs; only Claude's log format is read so far.
+    let wants_usage = ["5h", "7d", "limit", "reset"].iter().any(|f| field_on(f));
+    if let Some(root) = claude_logs().filter(|_| agent == Agent::Claude && wants_usage) {
         let now = timeutil::now();
-        let cache_path = std::env::var_os("ALT_CACHE").map(PathBuf::from).unwrap_or_else(default_cache);
-        let mut cache = usage::Cache::load(&cache_path);
+        let cache_path = std::env::var_os("ALT_CACHE").map(PathBuf::from).unwrap_or_else(|| default_cache(&root));
+        let mut cache = usage::Cache::load(&cache_path, &root.to_string_lossy());
         // Walking thousands of log files costs hundreds of ms, so rescan at most every ALT_SCAN_SECS.
         let every = env_u64("ALT_SCAN_SECS").unwrap_or(30) as f64;
         if now - cache.scanned_at >= every || cache.scanned_at > now {
@@ -72,10 +90,15 @@ fn build_note(agent: Agent, v: &Value) -> String {
             cache.save(&cache_path);
         }
         let s = usage::summarize(&cache.entries(), now, b5, b7);
-        note.push_str(" | ");
-        note.push_str(&usage::render(&s));
+        let t = usage::render_with(&s, field_on);
+        if !t.is_empty() {
+            parts.push(t);
+        }
     }
-    note
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("[alt] {}", parts.join(" | "))
 }
 
 /// Never fails the tool call: bad input still prints valid JSON and exits 0.
@@ -83,16 +106,20 @@ fn hook(agent: Agent) -> i32 {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
-    println!("{}", agent.render(&build_note(agent, &v)));
+    let note = build_note(agent, &v);
+    if note.is_empty() {
+        println!("{{}}");
+    } else {
+        println!("{}", agent.render(&note));
+    }
     0
 }
 
 /// Register the hook in an agent's settings file. Idempotent, repairs a stale path, keeps other
 /// settings, and refuses (exit 1, file untouched) anything it cannot read as the expected shape.
 fn init(agent: Agent, path: &str) -> i32 {
-    let _ = agent;
     let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "alt".into());
-    let cmd = format!("\"{exe}\" hook claude");
+    let cmd = format!("\"{exe}\" hook {}", agent.name());
     let mut root: Value = match std::fs::read_to_string(path) {
         Ok(t) => match serde_json::from_str(&t) {
             Ok(v) => v,
@@ -113,14 +140,14 @@ fn init(agent: Agent, path: &str) -> i32 {
     };
     let Some(obj) = root.as_object_mut() else { return wrong("top level is not an object") };
     let Some(hooks) = obj.entry("hooks").or_insert_with(|| json!({})).as_object_mut() else { return wrong("hooks is not an object") };
-    let Some(arr) = hooks.entry("PostToolUse").or_insert_with(|| json!([])).as_array_mut() else {
-        return wrong("hooks.PostToolUse is not an array");
+    let Some(arr) = hooks.entry(agent.event()).or_insert_with(|| json!([])).as_array_mut() else {
+        return wrong("the hook list is not an array");
     };
     let (mut found, mut changed) = (false, false);
     for e in arr.iter_mut() {
         for h in e.get_mut("hooks").and_then(Value::as_array_mut).into_iter().flatten() {
             let old = h.get("command").and_then(Value::as_str).map(String::from);
-            if let Some(c) = old.filter(|c| c.contains("alt") && c.contains("hook claude")) {
+            if let Some(c) = old.filter(|c| c.contains("alt") && c.contains(&format!("hook {}", agent.name()))) {
                 found = true;
                 if c != cmd {
                     h["command"] = json!(cmd);
@@ -139,6 +166,7 @@ fn init(agent: Agent, path: &str) -> i32 {
     match std::fs::write(path, serde_json::to_string_pretty(&root).unwrap_or_default()) {
         Ok(_) => {
             println!("{} {path}", if changed { "registered in" } else { "already registered in" });
+            install_instructions(agent, std::path::Path::new(path));
             0
         }
         Err(e) => {
@@ -148,7 +176,35 @@ fn init(agent: Agent, path: &str) -> i32 {
     }
 }
 
-const USAGE: &str = "usage: alt hook <agent> | alt init [--agent <agent>] [settings.json]   (agents: claude)";
+const ALT_MD: &str = include_str!("../ALT.md");
+
+/// Put ALT.md next to the settings file and have the agent's memory file import it.
+fn install_instructions(agent: Agent, settings: &std::path::Path) {
+    let Some(dir) = settings.parent() else { return };
+    if let Err(e) = std::fs::write(dir.join("ALT.md"), ALT_MD) {
+        eprintln!("cannot write {}: {e}", dir.join("ALT.md").display());
+        return;
+    }
+    let Some(mem) = agent.memory_file() else { return };
+    let p = dir.join(mem);
+    let cur = match std::fs::read(&p) {
+        Ok(b) => match String::from_utf8(b) {
+            Ok(s) => s,
+            Err(_) => return eprintln!("{} is not UTF-8; add @ALT.md to it yourself", p.display()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return eprintln!("cannot read {}: {e}", p.display()),
+    };
+    if !cur.lines().any(|l| l.trim() == "@ALT.md") {
+        let nl = if cur.contains("\r\n") { "\r\n" } else { "\n" };
+        let sep = if cur.is_empty() || cur.ends_with('\n') { "" } else { nl };
+        if let Err(e) = std::fs::write(&p, format!("{cur}{sep}@ALT.md{nl}")) {
+            eprintln!("cannot write {}: {e}", p.display());
+        }
+    }
+}
+
+const USAGE: &str = "usage: alt hook <agent> | alt init [--agent <agent>] [settings.json]   (agents: claude, gemini)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -170,7 +226,7 @@ fn main() {
                 [] => ("claude", None),
                 _ => ("", None),
             };
-            match (Agent::from_name(name), path.map(String::from).or_else(|| home().map(|h| h.join(".claude/settings.json").display().to_string()))) {
+            match (Agent::from_name(name), path.map(String::from).or_else(|| home().and_then(|h| Agent::from_name(name).map(|a| a.settings_path(&h).display().to_string())))) {
                 (Some(ag), Some(p)) => init(ag, &p),
                 _ => {
                     eprintln!("{USAGE}");
