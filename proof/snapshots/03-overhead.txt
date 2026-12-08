@@ -1,0 +1,52 @@
+Overhead: note size, hook latency and cache growth
+==================================================
+
+A. Size of the note per call, by field set (typical session: 40 requests, 30 older sessions, all budgets, window, price set)
+   approx tokens = chars / 4, the same estimate alt uses
+   fields                              chars   ~tokens
+   ctx                                    28         7
+   cache                                  16         4
+   meter                                  92        23
+   out                                    26         7
+   5h                                     17         5
+   5h,7d                                  32         8
+   5h,7d,limit,reset                      47        12
+   ctx,cache,out,5h,reset                 93        24
+   ctx,cache,out,5h,7d,limit,reset       108        27
+   (default: all, with meter)            197        50
+     [alt] ctx 76612 / 200000 tok | cache cold | turn 40 | total in 2,362,480 (cached 2,302,000) out 14,000 | $1.13 | 120.0 min elapsed | this output ~501 tok | 5h 74k (2%) | 7d 146k (1%) | reset 05:51Z
+   (empty ALT_FIELDS)                      0         0
+   prompt mode, no meter                 111        28
+
+   ALT.md imported into CLAUDE.md: 1941 chars, about 486 tokens, paid once per session and then served from the prompt cache
+   a 100-tool-call session with the default note adds about 5000 tokens of notes, plus the one-off ALT.md
+
+B. Hook latency (wall time of one process: spawn, read input, scan or read cache, print)
+   synthetic corpus: 120 session logs over 6.8 days, 120000 usage entries, 202 MB on disk (built in 2.9 s)
+   case (20 runs; cold: 5)                           median       p95       max
+   cold: first scan of all 7 days, no cache          1952ms    1954ms    1954ms
+   warm: inside ALT_SCAN_SECS, cache only             292ms     297ms     303ms
+   warm rescan: ALT_SCAN_SECS=0, nothing new          648ms     656ms     658ms
+   rescan after one appended request                  664ms     670ms     671ms
+   floor: ALT_FIELDS= (process start and exit only)      14ms      16ms      16ms
+   alt's own share of a warm call is about 278 ms above the process floor
+
+C. Cache file growth
+   cache after the 120000-entry corpus: 3,510,287 bytes (29 bytes per entry)
+      100 entries ->     3,944 bytes
+    1,000 entries ->    28,857 bytes
+   10,000 entries ->   286,870 bytes
+
+CHECKS
+[PASS] default note stays within the stated 350-char limit (197 chars, about 50 tokens)
+[PASS] empty ALT_FIELDS adds nothing (0 chars)
+[PASS] 100 default notes add at most 10,000 tokens (about 5000)
+[PASS] every timed run exited 0 with a note
+[PASS] cold scan median under 30 s (stated limit): 1952 ms
+[PASS] warm p95 under 1 s (stated limit): 297 ms
+[PASS] warm median under 500 ms (stated limit): 292 ms
+[PASS] cache grows linearly with entries at about 29 bytes per entry (limit 400)
+[PASS] an entry older than 7 days is never cached and never counted (3 logged, 2 kept, 7d total 200)
+[PASS] a deleted log leaves the offsets table, but tokens already spent stay counted until they age out (7d total 300)
+
+RESULT: PASS

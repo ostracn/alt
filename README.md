@@ -87,6 +87,14 @@ Sessions differ in task, so this is a comparison and not proof of cause; the rep
 
 An agent needs a post-tool hook that can add text to a tool result.
 
+## Proof
+
+`proof/` drives the release binary end to end against scratch config dirs and synthetic session logs, and writes readable snapshots to `proof/snapshots/`: install and uninstall, accuracy of every figure against independent arithmetic, overhead, robustness, and what the note does and does not prove.
+
+    cargo build --release && cargo run --release --example proof
+
+`PROOF_QUICK=1` uses smaller corpora and `PROOF_NO_LIVE=1` skips the small comparison with the real Claude CLI. CI runs it in quick mode without the live part.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).

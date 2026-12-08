@@ -8,6 +8,10 @@ description = "Allocation & Limit Tracker: adds a usage note to an AI coding age
 [dependencies]
 serde_json = "1"
 
+[[example]]
+name = "proof"
+path = "proof/run.rs"
+
 [profile.release]
 opt-level = "z"
 lto = true
