@@ -1,0 +1,117 @@
+Productivity: what the note gives that the agent cannot get otherwise
+=====================================================================
+
+What this proof can and cannot show is stated at the end. Parts A to D are computed from logs and checked against
+independent arithmetic. Part E is a small live experiment with a real model, and it is not proof of cause.
+
+A. Budget percentage and limit forecast at several load levels (5h budget 3,000,000 tokens, window started T-elapsed)
+   load             elapsed  note (alt output)                                              minutes to forecast
+   200k tok/h       1h       [alt] 5h 216k (7%) | reset 06:52Z                              no forecast (budget outlasts the window)
+   200k tok/h       4h       [alt] 5h 816k (27%) | reset 03:52Z                             no forecast (budget outlasts the window)
+   600k tok/h       1h       [alt] 5h 650k (22%) | limit ~06:29Z | reset 06:52Z             217
+   600k tok/h       3h       [alt] 5h 1.9M (62%) | limit ~04:44Z | reset 04:52Z             112
+   1000k tok/h      1h       [alt] 5h 1.1M (36%) | limit ~04:38Z | reset 06:52Z             106
+   1000k tok/h      2.5h     [alt] 5h 2.6M (86%) | limit ~03:16Z | reset 05:22Z             24
+   2000k tok/h      1h       [alt] 5h 2.2M (72%) | limit ~03:15Z | reset 06:52Z             23
+   2000k tok/h      2h       [alt] 5h 4.2M (139%) | limit ~02:52Z | reset 05:52Z            0
+
+B. Forecast against a real exhaustion in a replayed day (5h budget 3,000,000; a request every 5 minutes; checkpoints every 10 minutes)
+   Each checkpoint rebuilds the log as it stood then, shifted so that checkpoint is now, and runs the real binary.
+   profile         exhausts  first warn      lead    err at warn   mean |err|   warns
+   steady            3.00 h      0.33 h   160 min        -36 min       12 min      16
+                 (1.0M tok/h all window)
+   accelerating      3.33 h      1.83 h    90 min        +95 min       46 min       9
+                 (0.2M/h rising 0.4M/h each hour)
+   light              never           -         -              -            -       0
+                 (0.2M tok/h, never exhausts)
+   late burst        3.67 h      3.33 h    20 min        +59 min       38 min       2
+                 (0.3M/h for 3h, then 3M/h)
+   early burst        never      0.33 h false alarm              -            -      28
+                 (2.5M in the first 30 min, then 0.1M/h (total 2.95M: never exhausts))
+   Reading: a forecast extrapolates the window's average rate. Under steady load it is early by about one request's worth at first and
+   converges as the window ages; under rising load it is late (optimistic) but still ahead of the exhaustion; it is blind to a burst
+   that has not started yet; and after an early burst it keeps warning although the budget is never reached (false alarm).
+
+C. What it costs the agent to learn the same numbers without the note
+   the agent cannot see its 5h or 7d usage, window reset, or budget share from inside a session: none of it is in its context.
+   to derive it from the raw logs it would have to read 26,435 bytes (about 6,608 tokens) in this small 70-file scenario,
+   then sum per-message usage with de-duplication, apply the window rule and extrapolate. The note carries it in 85 chars (about 22 tokens):
+   [alt] ctx 76612 / 200000 tok | cache cold | 5h 74k (2%) | 7d 146k (1%) | reset 05:52Z
+
+D. alt meter and alt gain on synthetic sessions
+   8 sessions had alt's hook run 3 times each (24 notes, real emission records), 8 did not. Emission times were then moved back 2 days by this
+   runner so that the without-alt sessions count as starting after the first note, as they would in real use. The with-alt sessions are built to peak lower:
+   this tests that alt gain computes its table correctly, not that alt lowers anything.
+$ alt gain
+alt gain, last 30 days (medians)
+notes sent: 24, about 984 tok in total (41 tok each)
+sessions of 3+ turns: 8 with alt, 8 without (since the first note)
+
+                    with alt   without   change
+turns / session          6.0       6.0      +0%
+peak context             59k       75k     -22%
+tokens / session         14k       14k      +0%
+tokens / turn             2k        2k      +0%
+
+tokens count input, output and cache writes (cache reads excluded) and already include the notes themselves.
+Different sessions do different tasks, so this is a comparison, not proof; more sessions make it firmer.
+$ alt meter <session log>
+[alt] ctx 54010 tok | cache cold | turn 6 | total in 204,060 (cached 192,000) out 2,550 | 180.1 min elapsed | 5h 233k | 7d 233k | reset 04:52Z
+
+E. Small live behaviour comparison with the real Claude CLI (small sample, not proof of cause)
+   claude 2.1.339 (Claude Code) is installed and answered a one-line prompt; model haiku; 5 pairs, arms alternated in order
+   the with-alt arm reads the real 5h total (6.2M) against a budget set to 6458333, so its notes say about 96% used
+   with alt = the hook (after every tool call) plus ALT.md appended to the system prompt, as init installs them; without alt = neither
+   task (same in both arms): "The folder ./reports has 6 report files r1.md to r6.md, each about 12,000 tokens. Give me one line per report saying what it concludes."
+
+   arm           calls  full Reads   ranged/other   tool output    tokens     cost    secs  notes
+   without alt      14           6              8       310,511    81,451 USD 0.025      22      0
+   with alt         15           6              9       313,454   108,226 USD 0.024      21     15
+   with alt          6           6              0       304,401   143,769 USD 0.114       8      6
+   without alt       7           6              1       304,484   159,227 USD 0.112       8      0
+   without alt       7           6              1       304,813   142,077 USD 0.113       8      0
+   with alt         15           5             10       268,481    83,053 USD 0.022      19     15
+   with alt          8           0              8         7,112   171,201 USD 0.006      22      6
+   without alt      14           6              8       308,843    77,523 USD 0.023      16      0
+   without alt       6           6              0       304,401   141,457 USD 0.113       7      0
+   with alt         12           6              6       309,565    41,197 USD 0.023      15     12
+
+   median of 5             without alt     with alt
+   tool calls                    7.000       12.000
+   full Reads                    6.000        6.000
+   tool output chars        304813.000   304401.000
+   tokens (all, incl. cache)   141457.000   108226.000
+   cost USD                      0.112        0.023
+   Cost swings between runs of both arms: it follows whether the prompt cache from the previous run was still alive, not the arm. Tokens here count
+   cache reads too, so they do not depend on that. Tool calls and full Reads are the behaviour measures; read the rows, not the medians.
+   runs that read fewer than all 6 files in full: without alt 0/5, with alt 2/5. Reported, not asserted: 5 runs of one task on one model.
+
+F. What is proven and what is not
+   Proven here, by checks against independent arithmetic: the 5h and 7d totals, the percentages, the reset time and the limit forecast
+   are right for the logs alt reads; the numbers the agent gets are ones it cannot see from inside a session; the forecast converges on the
+   real exhaustion under steady load and warns ahead of it under rising load; the note costs a few dozen tokens a call.
+   Not proven: that a model given the note chooses differently, or better. Part E is 5 pairs on one task and one model, so it cannot
+   show a behaviour change either way. The forecast cannot see a burst that has not started and warns cautiously after a burst has
+   ended (early burst, above). The budget is the owner's own estimate, because the plan's real limit is in no local file, so every percentage
+   is only as good as that number. Cross-session effects (alt gain) are correlation unless the sessions are comparable.
+
+CHECKS
+[PASS] every note in the load table equals the independently computed percentage, forecast and reset
+[PASS] steady load: warned within 30 min of the window start, the error never grows by more than a minute between checkpoints, and the last forecast before exhaustion is within 10 min (5 min)
+[PASS] accelerating load: warned before the real exhaustion
+[PASS] light load: no exhaustion and no warning (no false alarm)
+[PASS] all 110 replay notes equal the independently computed values
+[PASS] the note is at least 100 times smaller than the raw logs it summarises, in this scenario
+[PASS] alt wrote one emission record per note sent: 24
+[PASS] gain row equals the independent medians: turns / session 6.0 6.0 +0%
+[PASS] gain row equals the independent medians: peak context 59k 75k -22%
+[PASS] gain row equals the independent medians: tokens / session 14k 14k +0%
+[PASS] gain row equals the independent medians: tokens / turn 2k 2k +0%
+[PASS] gain header equals the independent note count and size: notes sent: 24, about 984 tok in total (41 tok each)
+[PASS] gain counts 8 sessions on each side
+[PASS] alt meter equals the independently computed session meter
+[PASS] alt meter finds the session named by CLAUDE_CODE_SESSION_ID
+[PASS] all 10 live runs completed
+[PASS] the hook fired in every with-alt run and in no without-alt run
+
+RESULT: PASS

@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 
 pub const H5: f64 = 5.0 * 3600.0;
 pub const D7: f64 = 7.0 * 86400.0;
+const MIN_FORECAST: f64 = 600.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -395,11 +396,13 @@ pub fn summarize(entries: &[Entry], now: f64, b5: Option<u64>, b7: Option<u64>) 
     let pct = |u: u64, b: Option<u64>| b.filter(|b| *b > 0).map(|b| u as f64 * 100.0 / b as f64);
     let hit = match (b5.filter(|b| *b > 0), start, reset5) {
         (Some(b), Some(start), Some(reset)) if used5 > 0 => {
+            let elapsed = now - start;
             let h = if used5 >= b {
                 now
+            } else if elapsed < MIN_FORECAST {
+                f64::INFINITY
             } else {
-                let rate = used5 as f64 / (now - start).max(60.0);
-                now + (b - used5) as f64 / rate
+                now + (b - used5) as f64 * elapsed / used5 as f64
             };
             (h < reset).then_some(h)
         }
@@ -478,6 +481,18 @@ mod tests {
         assert_eq!(slow.hit, None);
         let over = summarize(&es, now, Some(400), None);
         assert_eq!(over.hit, Some(now));
+    }
+
+    #[test]
+    fn no_forecast_from_a_window_younger_than_ten_minutes() {
+        let now = 100_000.0;
+        let fresh = summarize(&[e(now - 30.0, 100_000)], now, Some(3_000_000), None);
+        assert_eq!(fresh.pct5.map(|p| p.round()), Some(3.0));
+        assert_eq!(fresh.hit, None);
+        let over = summarize(&[e(now - 30.0, 4_000_000)], now, Some(3_000_000), None);
+        assert_eq!(over.hit, Some(now));
+        let aged = summarize(&[e(now - 600.0, 100_000)], now, Some(1_000_000), None);
+        assert_eq!(aged.hit, Some(now + 600.0 * 9.0));
     }
 
     #[test]

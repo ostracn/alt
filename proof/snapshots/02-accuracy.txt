@@ -1,0 +1,130 @@
+Accuracy: the note equals values computed independently from the logs
+=====================================================================
+
+Synthetic logs (tokens counted = input + output + cache write; cache read excluded):
+  file                       time      id   input   read     write  output  counted
+  proj-a/main                    T-8.00h o1       100     50000   2000    500    2600
+  proj-a/main                    T-2.50h a1        10     20000   3000    400    3410
+  proj-a/main                    T-2.00h a2         5     30000      0     10      15
+  proj-a/main                    T-2.00h a2         5     30000      0    250     255
+  proj-a/main                    T-0.02h a3        20     90000   1500    600    2120
+  proj-a/second                  T-1.00h b1        40   4000000   7000    900    7940
+  proj-a/second                  T-0.67h b2        30   5000000   2500   1200    3730
+  proj-b/third                   T-144.00h c1      1000         0   4000    800    5800
+  proj-b/third                   T-192.00h c2    999999         0      0      1 1000000
+  proj-a/main/subagents/agent-sa1 T-1.50h s1        12     70000   5000    900    5912
+  proj-a/main/subagents/agent-sa1 T-1.30h s2         8     80000   2200    700    2908
+  (a2 is written twice with the same id, as streamed chunks: the larger count wins; c2 is 8 days old and outside 7d)
+
+independent figures at T: 5h window total 26275 (window started T-2.5h), 7d total 34675, budgets set to 39412 and 346750
+cache read tokens in the logs: 9,320,000 (if they were counted the 5h total would be far larger)
+$ alt hook claude   (PostToolUse stdin JSON, all fields, both budgets)
+tool mode, all fields
+  got:  [alt] ctx 91520 tok | cache warm | turn 4 | total in 196,635 (cached 190,000) out 1,750 | 480.0 min elapsed | this output ~501 tok | 5h 26k (67%) | 7d 34k (10%) | limit ~04:06Z | reset 05:21Z
+  want: [alt] ctx 91520 tok | cache warm | turn 4 | total in 196,635 (cached 190,000) out 1,750 | 480.0 min elapsed | this output ~501 tok | 5h 26k (67%) | 7d 34k (10%) | limit ~04:06Z | reset 05:21Z
+$ ALT_FIELDS=5h,7d
+field selection 5h,7d
+  got:  [alt] 5h 26k (67%) | 7d 34k (10%)
+  want: [alt] 5h 26k (67%) | 7d 34k (10%)
+
+No budget set:
+no budget: totals only
+  got:  [alt] ctx 91520 tok | cache warm | turn 4 | total in 196,635 (cached 190,000) out 1,750 | 480.0 min elapsed | this output ~501 tok | 5h 26k | 7d 34k | reset 05:21Z
+  want: [alt] ctx 91520 tok | cache warm | turn 4 | total in 196,635 (cached 190,000) out 1,750 | 480.0 min elapsed | this output ~501 tok | 5h 26k | 7d 34k | reset 05:21Z
+
+Budget already exceeded (5h budget = half of use):
+over budget
+  got:  [alt] ctx 91520 tok | cache warm | turn 4 | total in 196,635 (cached 190,000) out 1,750 | 480.0 min elapsed | this output ~501 tok | 5h 26k (200%) | 7d 34k (10%) | limit ~02:51Z | reset 05:21Z
+  want: [alt] ctx 91520 tok | cache warm | turn 4 | total in 196,635 (cached 190,000) out 1,750 | 480.0 min elapsed | this output ~501 tok | 5h 26k (200%) | 7d 34k (10%) | limit ~02:51Z | reset 05:21Z
+
+Context cache lifetime:
+5-minute write, last request 20 min ago -> cold
+  got:  [alt] ctx 1510 tok | cache cold
+  want: [alt] ctx 1510 tok | cache cold
+1-hour write, last request 20 min ago -> warm
+  got:  [alt] ctx 1510 tok | cache warm
+  want: [alt] ctx 1510 tok | cache warm
+5-minute write, 2 min ago -> warm
+  got:  [alt] ctx 1510 tok | cache warm
+  want: [alt] ctx 1510 tok | cache warm
+
+Window rollover (every request is older than 5h, then a new request lands):
+idle: window expired
+  got:  [alt] 5h 0 (0%) | 7d 3k
+  want: [alt] 5h 0 (0%) | 7d 3k
+a new request starts a new window
+  got:  [alt] 5h 850 (0%) | 7d 4k | reset 07:50Z
+  want: [alt] 5h 850 (0%) | 7d 4k | reset 07:50Z
+
+Forecast needs a window older than 10 minutes (regression: a rate taken from one fresh request fired a false limit):
+first request of a window, 30 s old, 100k tokens, budget 3M
+  got:  [alt] 5h 100k (3%) | reset 07:50Z
+  want: [alt] 5h 100k (3%) | reset 07:50Z
+9 minutes into a window, still no forecast
+  got:  [alt] 5h 100k (3%) | reset 07:42Z
+  want: [alt] 5h 100k (3%) | reset 07:42Z
+12 minutes into a window the forecast appears
+  got:  [alt] 5h 1.2M (40%) | limit ~03:09Z | reset 07:39Z
+  want: [alt] 5h 1.2M (40%) | limit ~03:09Z | reset 07:39Z
+
+Scan throttle (documented: the log folder is rescanned at most every ALT_SCAN_SECS):
+  first Some("[alt] 5h 1k"), immediately after an append Some("[alt] 5h 1k"), with ALT_SCAN_SECS=0 Some("[alt] 5h 3k")
+
+Subagent spend (foreground subagent hand-back):
+subagent note
+  got:  [alt] ctx 91520 tok | cache warm | turn 4 | total in 196,635 (cached 190,000) out 1,750 | 480.0 min elapsed | subagent spent 8k tok | 5h 26k (67%) | 7d 34k (10%) | limit ~04:06Z | reset 05:21Z
+  want: [alt] ctx 91520 tok | cache warm | turn 4 | total in 196,635 (cached 190,000) out 1,750 | 480.0 min elapsed | subagent spent 8k tok | 5h 26k (67%) | 7d 34k (10%) | limit ~04:06Z | reset 05:21Z
+  missing subagent log -> this output ~5 tok
+
+Hook fired inside a subagent (agent_id): ctx comes from the subagent's own log:
+  got Some("[alt] ctx 82208 tok") want "[alt] ctx 82208 tok"
+
+Prompt mode (UserPromptSubmit):
+prompt mode: last answered turn is the second
+  got:  [alt] ctx 8530 tok | cache cold | turn 3 | total in 18,560 (cached 14,000) out 750 | 50.0 min elapsed | last turn spent 630 tok | 5h 9k (0%) | 7d 9k | reset 07:01Z
+  want: [alt] ctx 8530 tok | cache cold | turn 3 | total in 18,560 (cached 14,000) out 750 | 50.0 min elapsed | last turn spent 630 tok | 5h 9k (0%) | 7d 9k | reset 07:01Z
+  (turn 1 would be 9287 including its subagent; it is not the one reported because turn 2 finished later)
+  first prompt of a session -> [alt] ctx 4010 tok | cache cold | turn 1 | total in 4,010 (cached 1,000) out 200 | 50.0 min elapsed | last turn spent 3k tok | 5h 9k (0%) | 7d 9k | reset 07:01Z
+  no turn finished yet -> [alt] ctx ? tok | 5h 9k (0%) | 7d 9k | reset 07:01Z
+
+CHECKS
+[PASS] scenario has an active window and a larger 7d total
+[PASS] tool mode, all fields: note equals the independently computed value
+[PASS] hook event name: Some("PostToolUse")
+[PASS] scenario fires the limit forecast
+[PASS] forecast and both percentages present (67% of the 5h budget, 10% of the 7d budget)
+[PASS] reset = window start (T-2.5h) + 5h = 05:21Z
+[PASS] ctx = input + cache read + cache write of the last request (91,520); cache warm after 1 minute
+[PASS] output size = ceil(2004 chars / 4) = 501
+[PASS] field selection 5h,7d: note equals the independently computed value
+[PASS] unselected fields are absent
+[PASS] no budget: totals only: note equals the independently computed value
+[PASS] no percentage and no forecast without a budget
+[PASS] over budget: note equals the independently computed value
+[PASS] 200% shown and the forecast is now
+[PASS] 5-minute write, last request 20 min ago -> cold: note equals the independently computed value
+[PASS] 1-hour write, last request 20 min ago -> warm: note equals the independently computed value
+[PASS] 5-minute write, 2 min ago -> warm: note equals the independently computed value
+[PASS] idle: window expired: note equals the independently computed value
+[PASS] expired window: 5h is 0, no reset, no forecast; the 7d total keeps the old requests
+[PASS] a new request starts a new window: note equals the independently computed value
+[PASS] 5h counts only the new window (850) and reset = its first request + 5h
+[PASS] first request of a window, 30 s old, 100k tokens, budget 3M: note equals the independently computed value
+[PASS] no limit forecast 30 s into a window
+[PASS] 9 minutes into a window, still no forecast: note equals the independently computed value
+[PASS] no limit forecast before the window is 10 minutes old
+[PASS] 12 minutes into a window the forecast appears: note equals the independently computed value
+[PASS] forecast present once the window is older than 10 minutes
+[PASS] within the throttle the total is up to 30 s stale (1k); a forced rescan shows 3k
+[PASS] subagent note: note equals the independently computed value
+[PASS] subagent spent = its own log, same metric as 5h (8820 tokens)
+[PASS] the subagent's tokens are also inside the 5h total (its log is under projects/)
+[PASS] missing subagent log falls back to the output size
+[PASS] subagent ctx: Some("[alt] ctx 82208 tok")
+[PASS] prompt mode: last answered turn is the second: note equals the independently computed value
+[PASS] hook event name: Some("UserPromptSubmit")
+[PASS] last turn spent = 630 (largest count per message id, input + output + cache write)
+[PASS] a turn that has an answer is reported even when it is the only one
+[PASS] no turn finished: no turn figure, the other fields still appear
+
+RESULT: PASS

@@ -19,3 +19,9 @@ jobs:
           components: clippy
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test -- --test-threads=1
+      - run: cargo build --release --locked
+      - run: cargo run --release --locked --example proof
+        env:
+          PROOF_OUT: ${{ runner.temp }}/proof-snapshots
+          PROOF_NO_LIVE: "1"
+          PROOF_QUICK: "1"

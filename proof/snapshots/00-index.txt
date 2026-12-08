@@ -1,0 +1,14 @@
+alt live proof
+==============
+
+The real release binary, driven end to end against scratch config dirs and synthetic Claude session logs.
+Run: cargo build --release && cargo run --release --example proof   (PROOF_QUICK=1 smaller corpora, PROOF_NO_LIVE=1 skips the real CLI)
+Platform: windows x86_64   binary: 455680 bytes   total 227 s
+
+01-install.txt           PASS   23/23 checks   Install: alt init -g, idempotence, uninstall
+02-accuracy.txt          PASS   38/38 checks   Accuracy: the note equals values computed independently from the logs
+03-overhead.txt          PASS   10/10 checks   Overhead: note size, hook latency and cache growth
+04-robustness.txt        PASS   55/55 checks   Robustness: the hook always exits 0 with valid JSON and never blocks the agent
+05-productivity.txt      PASS   17/17 checks   Productivity: what the note gives that the agent cannot get otherwise
+
+OVERALL: PASS

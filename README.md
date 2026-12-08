@@ -36,6 +36,7 @@ Prebuilt binaries come from the release workflow when a `v*` tag is pushed. A wi
 - ~ figures: estimates at about 4 characters per token.
 - 5h, 7d: tokens used in the window, summed from the session logs. A percentage is added when a budget is set.
 - reset: a window starts at its first request and lasts 5 hours; the next request after it ends starts a new one. Reset is the end of the window now running, and the 5h total counts only that window.
+- The limit forecast needs the window to be 10 minutes old: a rate taken from the first request alone says nothing.
 - Percentages and the limit forecast need a budget, because the plan's real limit is not in any local file. Set ALT_BUDGET_5H and ALT_BUDGET_7D (tokens).
 - When a foreground subagent finishes, the note says `subagent spent 14k tok` (its own log, counted like the 5h figure; the size is shown instead if that log is missing) in place of the output size. A background subagent has no total at launch, so it shows the output size. The note is added after the subagent message, which is left unchanged.
 - `cache warm` or `cache cold`: the prompt cache lasts 5 minutes or 1 hour after a request, depending on the latest cache write recorded in the transcript. The field says whether the last request is still inside that time. It is read from the transcript, not from the API, and inside a subagent from that subagent's own log.
@@ -85,6 +86,14 @@ Sessions differ in task, so this is a comparison and not proof of cause; the rep
 | others | planned, one adapter each in src/agent.rs |
 
 An agent needs a post-tool hook that can add text to a tool result.
+
+## Proof
+
+`proof/` drives the release binary end to end against scratch config dirs and synthetic session logs, and writes readable snapshots to `proof/snapshots/`: install and uninstall, accuracy of every figure against independent arithmetic, overhead, robustness, and what the note does and does not prove.
+
+    cargo build --release && cargo run --release --example proof
+
+`PROOF_QUICK=1` uses smaller corpora and `PROOF_NO_LIVE=1` skips the small comparison with the real Claude CLI. CI runs it in quick mode without the live part.
 
 ## License
 

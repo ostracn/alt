@@ -1,0 +1,105 @@
+Install: alt init -g, idempotence, uninstall
+============================================
+
+scratch CLAUDE_CONFIG_DIR: <scratch>/install/cfg
+before: settings.json has theme and one unrelated PostToolUse hook; CLAUDE.md has one line
+settings.json before:
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "echo other",
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash"
+      }
+    ]
+  },
+  "theme": "dark"
+}
+
+$ alt init -g --dry-run
+would register in <scratch>\install\cfg\settings.json
+$ alt init -g
+registered in <scratch>\install\cfg\settings.json
+
+settings.json after:
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "echo other",
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash"
+      },
+      {
+        "hooks": [
+          {
+            "command": "\"<alt>\" hook claude",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ]
+  },
+  "theme": "dark"
+}
+
+CLAUDE.md after:
+# my notes
+@ALT.md
+
+ALT.md written: 1941 bytes, 16 lines; first line: "# ALT"
+
+running the registered command (<alt>) on empty input prints: {}
+$ alt init -g   (second run)
+already registered in <scratch>\install\cfg\settings.json
+$ alt init -g --mode prompt
+registered in <scratch>\install\cfg\settings.json
+$ alt init -g --mode tool
+$ alt uninstall
+removed alt from <scratch>\install\cfg\settings.json
+$ alt uninstall   (again)
+no alt hook in <scratch>\install\cfg\settings.json
+
+Fresh config dir with no files:
+$ alt init -g, then alt uninstall
+
+Settings file that is not JSON:
+$ alt init -g
+exit Some(1): <scratch>\install-bad\cfg\settings.json is not valid JSON, leaving it unchanged: key must be a string at line 1 column 2
+
+CHECKS
+[PASS] dry run exit code: Some(0)
+[PASS] dry run wrote nothing
+[PASS] init exit code: Some(0)
+[PASS] unrelated setting kept: String("dark")
+[PASS] PostToolUse entries (other + alt): 2
+[PASS] the unrelated hook is still there
+[PASS] alt hook registered: "<alt>" hook claude
+[PASS] ALT.md equals the repo's ALT.md: "# ALT\r\n\r\nAfter each tool call a line like the one below is added to your context:\r\n\r\n    [alt] ctx 18293 tok | this output ~22 tok | 5h 1.2M (62%) | limit ~02:30Z | reset 06:01Z\r\n\r\n- ctx is the exact context size. Figures marked with ~ are estimates (about 4 characters per token).\r\n- 5h and 7d are tokens used in those windows. A percentage and the limit forecast appear only when a budget is set (ALT_BUDGET_5H, ALT_BUDGET_7D, in tokens).\r\n- \"cache warm\" or \"cache cold\": whether the prompt cache is still alive (it lasts 5 minutes or 1 hour after the last request, whichever the last cache write used). A cold cache means the next turn re-reads the whole context at full price, so batch work before it goes cold.\r\n- After a foreground subagent finishes, 'subagent spent N tok' replaces the output size: it is the subagent's own total tokens, counted like the 5h figure. Its report is unchanged above the note.\r\n- A tool output stays in context and is re-read on every later turn, so its real cost is its size times the turns left.\r\n- When an output is large (roughly over 5k tokens), re-run with a range, filter or narrower query instead of reading it whole.\r\n- In prompt mode the line arrives once per user prompt, as hook context beside the user's message, and `last turn spent N tok` replaces the output size: it is what the previous turn cost.\r\n- \"turn N | total in I (cached C) out O | $cost | M min elapsed\" is the session meter: running totals for this session. Here a turn is one model response, not one user prompt. The line may show \"ctx X / W tok\": W is the context window.\r\n- In Claude Code, run `alt meter` in a shell at any time to read the session meter yourself (inside a subagent it reports the main session, while your own note shows the subagent's totals). Use these numbers to decide how to work: how much to read, when to narrow a query, when to batch calls.\r\n- Do not repeat the line back to the user unless asked.\r\n"
+[PASS] CLAUDE.md keeps its line and imports @ALT.md
+[PASS] the registered command runs, exits 0 and prints valid JSON
+[PASS] second run leaves settings.json, CLAUDE.md and ALT.md byte-identical
+[PASS] second run says already registered
+[PASS] prompt mode moves alt to UserPromptSubmit and leaves the unrelated hook
+[PASS] tool mode restores the first installed state: Object {"hooks": Object {"PostToolUse": Array [Object {"hooks": Array [Object {"command": String("echo other"), "type": String("command")}], "matcher": String("Bash")}, Object {"hooks": Array [Object {"command": String("\"<alt>\" hook claude"), "type": String("command")}], "matcher": String("*")}]}, "theme": String("dark")}
+[PASS] uninstall exit code: Some(0)
+[PASS] settings.json equals the original: Object {"hooks": Object {"PostToolUse": Array [Object {"hooks": Array [Object {"command": String("echo other"), "type": String("command")}], "matcher": String("Bash")}]}, "theme": String("dark")}
+[PASS] CLAUDE.md equals the original: "# my notes\n"
+[PASS] ALT.md removed
+[PASS] second uninstall exit code and no change: (Some(0), Object {"hooks": Object {"PostToolUse": Array [Object {"hooks": Array [Object {"command": String("echo other"), "type": String("command")}], "matcher": String("Bash")}]}, "theme": String("dark")})
+[PASS] init creates settings.json, ALT.md and CLAUDE.md
+[PASS] after uninstall settings.json holds no hooks: Object {}
+[PASS] after uninstall ALT.md is gone and CLAUDE.md is empty
+[PASS] init refuses, exits 1 and leaves the file untouched
+
+RESULT: PASS

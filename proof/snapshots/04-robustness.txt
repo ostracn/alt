@@ -1,0 +1,116 @@
+Robustness: the hook always exits 0 with valid JSON and never blocks the agent
+==============================================================================
+
+huge tool output: 40 MB on stdin -> 182 ms, note: [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (cached 5,000) out 100 | 10.0 mi...
+huge transcript, tool mode: transcript 269 MB, 60000 usage entries -> 1336 ms
+huge transcript, prompt mode: transcript 269 MB, 60000 usage entries -> 3007 ms
+
+case                                                                                 exit      ms result
+empty stdin                                                                             0      19 ok  [alt] ctx ? tok | this output ~0 tok | 5h 1k (2%) | 7d 1k | ...
+stdin is not JSON                                                                       0      17 ok  [alt] ctx ? tok | this output ~0 tok | 5h 1k (2%) | 7d 1k | ...
+stdin is a JSON array                                                                   0      15 ok  [alt] ctx ? tok | this output ~0 tok | 5h 1k (2%) | 7d 1k | ...
+stdin is JSON null                                                                      0      15 ok  [alt] ctx ? tok | this output ~0 tok | 5h 1k (2%) | 7d 1k | ...
+stdin is binary                                                                         0      14 ok  [alt] ctx ? tok | this output ~0 tok | 5h 1k (2%) | 7d 1k | ...
+no transcript_path                                                                      0      15 ok  [alt] ctx ? tok | this output ~1 tok | 5h 1k (2%) | 7d 1k | ...
+transcript_path is a number                                                             0      15 ok  [alt] ctx ? tok | this output ~1 tok | 5h 1k (2%) | 7d 1k | ...
+transcript_path points nowhere                                                          0      15 ok  [alt] ctx ? tok | this output ~11 tok | 5h 1k (2%) | 7d 1k |...
+transcript_path is a directory                                                          0      15 ok  [alt] ctx ? tok | this output ~11 tok | 5h 1k (2%) | 7d 1k |...
+prompt mode, empty stdin                                                                0      15 ok  [alt] ctx ? tok | 5h 1k (2%) | 7d 1k | reset 07:42Z
+prompt mode, transcript missing                                                         0      16 ok  [alt] ctx ? tok | 5h 1k (2%) | 7d 1k | reset 07:42Z
+agent_id names a subagent with no log                                                   0      16 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+agentId with no totalTokens                                                             0      15 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+config dir has no projects folder                                                       0      17 ok  [alt] ctx ? tok | this output ~11 tok | 5h 0 (0%) | 7d 0
+CLAUDE_CONFIG_DIR does not exist                                                        0      17 ok  [alt] ctx ? tok | this output ~11 tok | 5h 0 (0%) | 7d 0
+corrupt and odd-valued logs (binary, truncated JSON, bad dates, negative, u64::MAX, ...    0      21 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+transcript itself is odd-valued                                                         0      22 ok  [alt] ctx 7 tok | cache warm | turn 5 | total in 18,446,744,...
+transcript itself is garbage                                                            0      15 ok  [alt] ctx ? tok | this output ~11 tok | 5h 18446744073709.6M...
+prompt mode on a garbage transcript                                                     0      16 ok  [alt] ctx ? tok | 5h 18446744073709.6M (18446744073709552%) ...
+prompt mode on an odd-valued transcript                                                 0      16 ok  [alt] ctx 7 tok | cache warm | turn 5 | total in 18,446,744,...
+budget is 0                                                                             0      22 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+budget is not a number                                                                  0      17 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+budget is u64::MAX                                                                      0      18 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+budget is empty                                                                         0      17 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+no budget set at all                                                                    0      20 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+ALT_FIELDS is empty                                                                     0      19 ok  {}
+ALT_FIELDS names unknown fields only                                                    0      22 ok  {}
+ALT_FIELDS has odd spacing and case                                                     0      24 ok  [alt] ctx 6500 tok | 5h 1k (2%)
+ALT_SCAN_SECS is not a number                                                           0      19 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+ALT_CONTEXT_WINDOW is not a number                                                      0      20 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+ALT_PRICE is malformed                                                                  0      20 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+cache directory is a file (cannot be created)                                           0      18 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+ALT_CACHE path is under a file                                                          0      16 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+ALT_CACHE is a directory                                                                0      20 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+cache file is truncated                                                                 0      21 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+cache file is binary                                                                    0      21 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+cache file is valid JSON of the wrong shape                                             0      20 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+huge tool output on stdin                                                               0     182 ok  [alt] ctx 6500 tok | cache cold | turn 1 | total in 6,500 (c...
+huge transcript, tool mode                                                              0    1336 ok  [alt] ctx 30510 tok | cache cold | turn 60000 | total in 1,8...
+huge transcript, prompt mode                                                            0    3007 ok  [alt] ctx 30510 tok | cache cold | turn 60000 | total in 1,8...
+
+Concurrent hook calls on a cold cache:
+  16 simultaneous calls, 105-190 ms, first note: Some("[alt] ctx 30510 tok | 5h 0 (0%) | 7d 3.4M")
+
+Cold start with parallel tool calls (the first call after install scans every log; Claude Code runs tool calls in parallel):
+  120000 entries, 202 MB: one cold call 1958 ms; 8 cold calls at once: slowest 2233 ms, wall 2234 ms (1.1x one call)
+
+CLI misuse is outside the hook contract:
+  alt hook nonesuch -> exit Some(2), stderr starts: usage: alt hook <agent> [--prompt] | alt...
+
+CHECKS
+[PASS] after a bad cache file the next call rewrites a valid one
+[PASS] note reports the huge output size (~10485761 tok)
+[PASS] huge transcript, tool mode answers within 15 s (1336 ms)
+[PASS] huge transcript, prompt mode answers within 15 s (3007 ms)
+[PASS] empty stdin: exit 0, valid JSON, answered in time
+[PASS] stdin is not JSON: exit 0, valid JSON, answered in time
+[PASS] stdin is a JSON array: exit 0, valid JSON, answered in time
+[PASS] stdin is JSON null: exit 0, valid JSON, answered in time
+[PASS] stdin is binary: exit 0, valid JSON, answered in time
+[PASS] no transcript_path: exit 0, valid JSON, answered in time
+[PASS] transcript_path is a number: exit 0, valid JSON, answered in time
+[PASS] transcript_path points nowhere: exit 0, valid JSON, answered in time, note present
+[PASS] transcript_path is a directory: exit 0, valid JSON, answered in time, note present
+[PASS] prompt mode, empty stdin: exit 0, valid JSON, answered in time
+[PASS] prompt mode, transcript missing: exit 0, valid JSON, answered in time
+[PASS] agent_id names a subagent with no log: exit 0, valid JSON, answered in time, note present
+[PASS] agentId with no totalTokens: exit 0, valid JSON, answered in time, note present
+[PASS] config dir has no projects folder: exit 0, valid JSON, answered in time, note present
+[PASS] CLAUDE_CONFIG_DIR does not exist: exit 0, valid JSON, answered in time, note present
+[PASS] corrupt and odd-valued logs (binary, truncated JSON, bad dates, negative, u64::MAX, future): exit 0, valid JSON, answered in time, note present
+[PASS] transcript itself is odd-valued: exit 0, valid JSON, answered in time, note present
+[PASS] transcript itself is garbage: exit 0, valid JSON, answered in time, note present
+[PASS] prompt mode on a garbage transcript: exit 0, valid JSON, answered in time, note present
+[PASS] prompt mode on an odd-valued transcript: exit 0, valid JSON, answered in time, note present
+[PASS] budget is 0: exit 0, valid JSON, answered in time, note present
+[PASS] budget is not a number: exit 0, valid JSON, answered in time, note present
+[PASS] budget is u64::MAX: exit 0, valid JSON, answered in time, note present
+[PASS] budget is empty: exit 0, valid JSON, answered in time, note present
+[PASS] no budget set at all: exit 0, valid JSON, answered in time, note present
+[PASS] ALT_FIELDS is empty: exit 0, valid JSON, answered in time, no note
+[PASS] ALT_FIELDS names unknown fields only: exit 0, valid JSON, answered in time
+[PASS] ALT_FIELDS has odd spacing and case: exit 0, valid JSON, answered in time
+[PASS] ALT_SCAN_SECS is not a number: exit 0, valid JSON, answered in time, note present
+[PASS] ALT_CONTEXT_WINDOW is not a number: exit 0, valid JSON, answered in time, note present
+[PASS] ALT_PRICE is malformed: exit 0, valid JSON, answered in time, note present
+[PASS] cache directory is a file (cannot be created): exit 0, valid JSON, answered in time, note present
+[PASS] ALT_CACHE path is under a file: exit 0, valid JSON, answered in time, note present
+[PASS] ALT_CACHE is a directory: exit 0, valid JSON, answered in time, note present
+[PASS] cache file is truncated: exit 0, valid JSON, answered in time, note present
+[PASS] cache file is binary: exit 0, valid JSON, answered in time, note present
+[PASS] cache file is valid JSON of the wrong shape: exit 0, valid JSON, answered in time, note present
+[PASS] huge tool output on stdin: exit 0, valid JSON, answered in time, note present
+[PASS] huge transcript, tool mode: exit 0, valid JSON, answered in time, note present
+[PASS] huge transcript, prompt mode: exit 0, valid JSON, answered in time, note present
+[PASS] empty ALT_FIELDS prints exactly {}
+[PASS] no budget: totals shown without a percentage
+[PASS] unwritable cache: the 5h total is still computed and shown
+[PASS] all 16 concurrent calls exit 0 with valid JSON
+[PASS] all concurrent notes equal the single-call note
+[PASS] the shared cache file is valid JSON afterwards
+[PASS] no temp files left behind (0)
+[PASS] a later call reads that cache and gives the same note
+[PASS] 8 parallel cold calls all exit 0 and give the same note as one call
+[PASS] 8 parallel cold calls take under 3x one call plus 500 ms (slowest 2233 ms, one call 1958 ms)
+[PASS] an unknown agent name exits 2 with usage (never registered by init, so never run by an agent)
+
+RESULT: PASS
